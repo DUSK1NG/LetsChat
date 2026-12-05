@@ -281,6 +281,27 @@ export function readStatement(text, expected) {
  */
 export const DEFAULT_STATEMENT_DAYS = 180;
 
+/**
+ * Oldest installed client allowed to auto-update into the unified LetsChat 2.x series by default.
+ * `2.0.0` Online and Android clients already allowlist `LetsChat-Setup-x64.exe` / `LetsChat-Android-arm64.apk`.
+ * Keeping `min_supported` below `version` (while keeping `floor` at `version`) ensures installed
+ * `2.0.0+` clients pass `current >= min_supported` and can auto-update, while still blocking
+ * rollbacks once upgraded.
+ */
+export const DEFAULT_MIN_SUPPORTED = '2.0.0';
+
+/** Resolves statement `minSupported` and anti-rollback `floor` bounds for a release tag. */
+export function resolveStatementBounds({ version, candidate = false, env = process.env }) {
+  parseVersion(version);
+  if (candidate) {
+    return { minSupported: version, floor: version };
+  }
+  const floor = env.LANCHAT_STATEMENT_FLOOR?.trim() || version;
+  const fallbackMin = compareVersions(DEFAULT_MIN_SUPPORTED, floor) <= 0 ? DEFAULT_MIN_SUPPORTED : floor;
+  const minSupported = env.LANCHAT_STATEMENT_MIN_SUPPORTED?.trim() || fallbackMin;
+  return { minSupported, floor };
+}
+
 export function statementWindow(now, days) {
   if (!Number.isSafeInteger(days) || days <= 0) throw new Error('有效期必须是正整数天');
   const issued = now instanceof Date ? now : new Date(now);

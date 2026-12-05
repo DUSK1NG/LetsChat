@@ -8,6 +8,7 @@ import {
   DEFAULT_STATEMENT_DAYS,
   buildStatement,
   keyIdFromPublicKey,
+  resolveStatementBounds,
   statementName,
   statementWindow
 } from './updater-statement.mjs';
@@ -77,12 +78,10 @@ const manifest = buildManifest({
 const file = path.join(directory, `latest-${edition}${candidate ? '-rc' : ''}.json`);
 fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
 
-// Both bounds default to this release: a floor at the shipped version still blocks downgrades,
-// and never raises an existing client's floor by accident. Publish-time overrides are opt-in.
-// RC builds are rehearsal artifacts, so they are pinned to their own version and never move a
-// user's floor.
-const floor = candidate ? version : (env.LANCHAT_STATEMENT_FLOOR?.trim() || version);
-const minSupported = candidate ? version : (env.LANCHAT_STATEMENT_MIN_SUPPORTED?.trim() || version);
+// `floor` defaults to this release so upgraded clients cannot be rolled back; `minSupported`
+// defaults to `DEFAULT_MIN_SUPPORTED` (clamped to `floor`) so existing `2.0.0+` clients satisfy
+// `current >= min_supported` and can auto-update. RC rehearsal tags remain pinned to `version`.
+const { minSupported, floor } = resolveStatementBounds({ version, candidate: Boolean(candidate), env });
 const days = Number(env.LANCHAT_STATEMENT_DAYS || DEFAULT_STATEMENT_DAYS);
 const { issuedAt, expiresAt } = statementWindow(new Date(), days);
 const statement = buildStatement({
