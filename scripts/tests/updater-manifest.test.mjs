@@ -245,3 +245,34 @@ describe('v2.0.1 LetsChat release notes and unified official/mirror manifests', 
     assert.equal(androidManifest.platforms['android-arm64'].mirror_url, `${DEFAULT_MIRROR_PREFIX}${officialApk}`);
   });
 });
+
+describe('release statement bounds', () => {
+  it('defaults min_supported to 2.0.0 for final 2.x releases so existing 2.0.0 clients can auto-update', async () => {
+    const { DEFAULT_MIN_SUPPORTED, resolveStatementBounds } = await import('../updater-statement.mjs');
+    assert.equal(DEFAULT_MIN_SUPPORTED, '2.0.0');
+    assert.deepEqual(resolveStatementBounds({ version: '2.0.1', candidate: false, env: {} }), {
+      minSupported: '2.0.0',
+      floor: '2.0.1'
+    });
+    assert.deepEqual(resolveStatementBounds({ version: '2.0.2', candidate: false, env: {} }), {
+      minSupported: '2.0.0',
+      floor: '2.0.2'
+    });
+    assert.deepEqual(resolveStatementBounds({
+      version: '2.0.5',
+      candidate: false,
+      env: { LANCHAT_STATEMENT_MIN_SUPPORTED: '2.0.1', LANCHAT_STATEMENT_FLOOR: '2.0.4' }
+    }), {
+      minSupported: '2.0.1',
+      floor: '2.0.4'
+    });
+    assert.deepEqual(resolveStatementBounds({ version: '2.0.1', candidate: true, env: {} }), {
+      minSupported: '2.0.1',
+      floor: '2.0.1'
+    });
+    assert.deepEqual(resolveStatementBounds({ version: '1.4.3', candidate: false, env: {} }), {
+      minSupported: '1.4.3',
+      floor: '1.4.3'
+    });
+  });
+});
