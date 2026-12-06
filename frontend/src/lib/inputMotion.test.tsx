@@ -5,7 +5,15 @@ import { useInputMotion } from './inputMotion';
 
 function Harness({ animateText, animateCaret }: { animateText: boolean; animateCaret: boolean }) {
   useInputMotion(animateText, animateCaret);
-  return <textarea aria-label="message-input" defaultValue="" />;
+  return (
+    <div>
+      <textarea aria-label="message-input" data-input-motion="true" defaultValue="" />
+      <textarea aria-label="plain-textarea" defaultValue="" />
+      <input aria-label="text-input" type="text" defaultValue="" />
+      <input aria-label="password-input" type="password" defaultValue="" />
+      <input aria-label="search-input" type="search" defaultValue="" />
+    </div>
+  );
 }
 
 describe('useInputMotion', () => {
@@ -59,6 +67,8 @@ describe('useInputMotion', () => {
     const overlay = document.querySelector<HTMLElement>('.input-motion-overlay');
     expect(overlay).not.toBeNull();
     expect(overlay?.dataset.caret).toBe('true');
+    const mirror = overlay?.querySelector<HTMLElement>('.input-motion-text');
+    expect(mirror?.style.boxSizing).toBe('border-box');
     const caret = overlay?.querySelector<HTMLElement>('.input-motion-caret');
     expect(caret?.style.transform).toBe('translate(10px, 4px)');
 
@@ -70,9 +80,28 @@ describe('useInputMotion', () => {
     fireEvent.input(textarea);
     expect(caret?.style.transform).toBe('translate(42px, 4px)');
 
+    // Pause custom overlay during IME composition, then resume on compositionend
+    fireEvent.compositionStart(textarea);
+    expect(overlay?.dataset.caret).toBe('false');
+    expect(textarea.style.getPropertyValue('caret-color')).not.toBe('transparent');
+    fireEvent.compositionEnd(textarea);
+    expect(overlay?.dataset.caret).toBe('true');
+
     unmount();
     expect(document.querySelector('.input-motion-overlay')).toBeNull();
     window.requestAnimationFrame = originalRaf;
+  });
+
+  it('never intercepts form inputs, passwords, search boxes, or plain textareas without data-input-motion', () => {
+    const { getByLabelText } = render(<Harness animateText={true} animateCaret={true} />);
+    for (const label of ['text-input', 'password-input', 'search-input', 'plain-textarea']) {
+      const el = getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement;
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 240 });
+      el.focus();
+      fireEvent.focusIn(el);
+      expect(document.querySelector('.input-motion-overlay')).toBeNull();
+      expect(el.style.getPropertyValue('caret-color')).not.toBe('transparent');
+    }
   });
 
   it('does not mount the overlay when both animateText and animateCaret are disabled', () => {

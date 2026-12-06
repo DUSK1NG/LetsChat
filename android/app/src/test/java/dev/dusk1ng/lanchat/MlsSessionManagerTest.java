@@ -287,6 +287,54 @@ public class MlsSessionManagerTest {
         }
     }
 
+    private static RecoveryBackupClient.Transport existingGroupTransport(List<JSONObject> sent, JSONArray serverMembers) {
+        return packet -> {
+            sent.add(new JSONObject(packet.toString()));
+            String type = packet.getString("type");
+            return switch (type) {
+                case "mls.group.sync" -> ChatConnection.packet(type).put("content", "synced").put("epoch", 3).put("users", serverMembers);
+                case "mls.group.rejoin_request" -> ChatConnection.packet(type)
+                        .put("content", "reset".equals(packet.optString("action")) ? "reset" : "requested");
+                case "mls.group.create" -> ChatConnection.packet(type).put("content", "created").put("epoch", 0);
+                case "mls.key_package.fetch" -> ChatConnection.packet(type)
+                        .put("users", new JSONArray().put("b002#pc1 " + Base64.encodeToString("kp:b002#pc1".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP)));
+                default -> ChatConnection.packet(type).put("content", "stored");
+            };
+        };
+    }
+
+    @Test
+    public void aDeviceWithoutDmKeysRestartsTheDmInsteadOfWaitingForThePeer() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        InMemoryMlsBackend backend = new InMemoryMlsBackend();
+        try (MlsSessionManager alice = MlsSessionManager.open(context, "a001#and-dev2", new MemoryKeyProvider(), backend)) {
+            List<JSONObject> sent = new ArrayList<>();
+            String dmGid = MlsSessionManager.dmGroupId("a001", "b002");
+            alice.ensureEncryptedGroup(dmGid, "", List.of("a001", "b002"),
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1")));
+
+            assertTrue("the DM is restarted, not waited on", sent.stream().anyMatch(p ->
+                    "mls.group.rejoin_request".equals(p.optString("type")) && "reset".equals(p.optString("action"))));
+            assertTrue("the peer's device is added to the restarted DM", sent.stream().anyMatch(p ->
+                    "mls.group.proposal".equals(p.optString("type")) && "b002#pc1".equals(p.optString("target_user_code"))));
+            assertTrue(sent.stream().anyMatch(p -> "mls.group.commit".equals(p.optString("type"))));
+            assertNotNull(alice.protectTextEnvelope(dmGid, "dm-after-reset", "你好"));
+        }
+    }
+
+    @Test
+    public void aDeviceWithoutGroupKeysStillWaitsForAMemberToAddIt() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        InMemoryMlsBackend backend = new InMemoryMlsBackend();
+        try (MlsSessionManager alice = MlsSessionManager.open(context, "a001#and-dev2", new MemoryKeyProvider(), backend)) {
+            List<JSONObject> sent = new ArrayList<>();
+            String groupGid = MlsSessionManager.onlineGroupId("g1");
+            assertThrows(IOException.class, () -> alice.ensureEncryptedGroup(groupGid, "g1", List.of("a001", "b002"),
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"))));
+            assertFalse(sent.stream().anyMatch(p -> "reset".equals(p.optString("action"))));
+        }
+    }
+
     @Test
     public void distinguishesBotPeersFromHumanDmsAndFileHelper() {
         // Formal protocol `is_bot` flag overrides name/code heuristics on bot-platform servers.
@@ -300,5 +348,57 @@ public class MlsSessionManagerTest {
         assertFalse(MlsSessionManager.isBotPeer("B002", "Bob"));
         assertFalse(MlsSessionManager.isBotPeer("A001", MlsSessionManager.FILE_HELPER_TITLE));
         assertEquals("lan-chat-dm/a001:a001", MlsSessionManager.dmGroupId("A001", "a001"));
+    }
+
+    @Test
+    public void laggingWelcomeTriggersSyncCatchupAndSkipsServerKnownMembers() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        InMemoryMlsBackend backend = new InMemoryMlsBackend();
+        MemoryKeyProvider keys = new MemoryKeyProvider();
+        try (MlsSessionManager bob = MlsSessionManager.open(context, "b002#and-dev1", keys, backend)) {
+            List<JSONObject> sent = new ArrayList<>();
+            RecoveryBackupClient.Transport transport = packet -> {
+                sent.add(packet);
+                String type = packet.getString("type");
+                return switch (type) {
+                    case "mls.group.sync" -> ChatConnection.packet(type)
+                            .put("content", "synced")
+                            .put("epoch", 2)
+                            .put("users", new JSONArray().put("a001#pc1").put("b002#and-dev1").put("b002#pc2"));
+                    case "mls.key_package.fetch" -> {
+                        String target = packet.optString("target_user_code", "");
+                        String leaf = "b002".equalsIgnoreCase(target) ? "b002#pc2" : "a001#pc1";
+                        String kpB64 = Base64.encodeToString(("kp:" + leaf).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                        yield ChatConnection.packet(type)
+                                .put("key_package", kpB64)
+                                .put("users", new JSONArray().put(leaf + " " + kpB64));
+                    }
+                    default -> ChatConnection.packet(type).put("content", "stored");
+                };
+            };
+
+            String dmGid = MlsSessionManager.dmGroupId("A001", "B002");
+            String welcomeB64 = Base64.encodeToString("welcome".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            String digest = sha256Hex(welcomeB64);
+            bob.handleMlsEvent(new JSONObject()
+                    .put("type", "mls.group.welcome")
+                    .put("group_id", dmGid)
+                    .put("epoch", 1)
+                    .put("proposal_id", "p1")
+                    .put("target_user_code", "b002#and-dev1")
+                    .put("welcome", welcomeB64)
+                    .put("welcome_digest", digest), transport);
+
+            assertTrue("fresh welcome must trigger mls.group.sync(epoch=1) to catch up",
+                    sent.stream().anyMatch(p -> "mls.group.sync".equals(p.optString("type"))
+                            && dmGid.equals(p.optString("group_id"))
+                            && p.optLong("epoch", -1L) == 1L));
+
+            // Now ensureEncryptedGroup must skip a001/b002#pc2 already present in syncReply.users.
+            sent.clear();
+            bob.ensureEncryptedGroup(dmGid, "", List.of("a001", "b002"), transport);
+            assertFalse("must not re-propose add when server sync already includes peer",
+                    sent.stream().anyMatch(p -> "mls.group.proposal".equals(p.optString("type"))));
+        }
     }
 }

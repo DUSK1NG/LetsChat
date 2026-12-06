@@ -3,7 +3,7 @@ export type ConnectionPhase = 'idle' | 'connecting' | 'connected' | 'reconnectin
 export type ConversationRef =
   | { kind: 'room'; id: string; title: string; mls?: boolean }
   | { kind: 'group'; id: string; title: string; mls?: boolean }
-  | { kind: 'dm'; id: string; title: string; userCode: string; mls?: boolean; selfDevice?: boolean; isBot?: boolean; botType?: string };
+  | { kind: 'dm'; id: string; title: string; userCode: string; bio?: string; mls?: boolean; selfDevice?: boolean; isBot?: boolean; botType?: string };
 
 export type GroupSummary = {
   id: string;
@@ -17,7 +17,7 @@ export type GroupSummary = {
   mls?: boolean;
 };
 
-export type OnlineProfile = { displayName: string; userCode: string; role: string; friendship: string };
+export type OnlineProfile = { displayName: string; userCode: string; bio?: string; role: string; friendship: string };
 
 export type BridgeError = {
   code: string;
@@ -43,6 +43,7 @@ export type RoomSummary = {
 export type DirectMessageSummary = {
   displayName: string;
   userCode: string;
+  bio?: string;
   unreadCount: number;
   mls?: boolean;
   selfDevice?: boolean;
@@ -230,6 +231,7 @@ export type BridgeState = {
     displayName: string;
     userCode: string;
     admin: boolean;
+    bio?: string;
   };
   navigation: {
     page: 'mode' | 'connect' | 'host' | 'workspace' | 'settings';

@@ -739,7 +739,10 @@ impl Store {
 
     pub fn account(&self, code: &str) -> Result<OnlineUser> {
         self.0.query_row(
-            "SELECT username,user_code FROM accounts WHERE normalized_code=? AND password_hash<>''",
+            "SELECT a.username,a.user_code,COALESCE(p.bio,'')
+             FROM accounts a
+             LEFT JOIN online_profiles p ON p.user_code=a.normalized_code
+             WHERE a.normalized_code=? AND a.password_hash<>''",
             [code],
             online_user,
         ).optional()?.ok_or_else(|| Rejected("找不到该用户代码").into())
@@ -773,11 +776,13 @@ impl Store {
 
     pub fn contacts(&self, code: &str) -> Result<Vec<OnlineUser>> {
         let mut statement = self.0.prepare(
-            "SELECT a.username,a.user_code FROM accounts a JOIN (
+            "SELECT a.username,a.user_code,COALESCE(p.bio,'') FROM accounts a JOIN (
                SELECT CASE WHEN sender_code=? THEN target_code ELSE sender_code END AS peer, MAX(id) AS latest
                FROM chat_messages WHERE kind='private' AND (sender_code=? OR target_code=?)
                GROUP BY peer ORDER BY latest DESC LIMIT 200
-             ) c ON a.normalized_code=c.peer ORDER BY c.latest DESC",
+             ) c ON a.normalized_code=c.peer
+             LEFT JOIN online_profiles p ON p.user_code=a.normalized_code
+             ORDER BY c.latest DESC",
         )?;
         let mut users = statement
             .query_map([code, code, code], online_user)?
@@ -1049,6 +1054,7 @@ fn online_user(row: &Row<'_>) -> rusqlite::Result<OnlineUser> {
     Ok(OnlineUser {
         username: row.get(0)?,
         user_code: row.get(1)?,
+        bio: row.get(2)?,
         ..OnlineUser::default()
     })
 }

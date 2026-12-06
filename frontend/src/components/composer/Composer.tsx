@@ -449,7 +449,7 @@ export function Composer({
             {canSendImage && <IconButton label="发送图片" tooltip="发送图片" disabled={pending} onClick={chooseImage}>
               <ImagePlus size={20} aria-hidden="true" />
             </IconButton>}
-            <textarea ref={textareaRef} aria-label="消息输入框" rows={1} value={draft} data-hotkey="composer"
+            <textarea ref={textareaRef} aria-label="消息输入框" rows={1} value={draft} data-hotkey="composer" data-input-motion="true"
               onChange={(event) => {
                 onDraftChange(event.target.value);
                 setCaret(event.target.selectionStart);

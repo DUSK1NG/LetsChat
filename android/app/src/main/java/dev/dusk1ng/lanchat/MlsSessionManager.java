@@ -29,6 +29,7 @@ import java.util.UUID;
 final class MlsSessionManager implements Closeable {
     static final String MLS_PROTOCOL = "mls-v1";
     static final String MLS_TEXT_ALG = "mls-text-v1";
+    private static final String DM_GROUP_PREFIX = "lan-chat-dm/";
     static final String UNDECRYPTABLE_PLACEHOLDER = "[加密消息 · 当前设备无此历史密钥]";
     static final String FILE_HELPER_TITLE = "我的设备 · 文件传输助手";
 
@@ -93,7 +94,7 @@ final class MlsSessionManager implements Closeable {
     static String dmGroupId(String first, String second) {
         String a = accountOf(first);
         String b = accountOf(second);
-        return a.compareTo(b) <= 0 ? "lan-chat-dm/" + a + ":" + b : "lan-chat-dm/" + b + ":" + a;
+        return a.compareTo(b) <= 0 ? DM_GROUP_PREFIX + a + ":" + b : DM_GROUP_PREFIX + b + ":" + a;
     }
 
     /**
@@ -140,30 +141,81 @@ final class MlsSessionManager implements Closeable {
         return pkt;
     }
 
-    void handleMlsEvent(JSONObject packet, RecoveryBackupClient.Transport transport)
-            throws IOException, JSONException {
-        String type = packet.optString("type", "");
-        String groupId = packet.optString("group_id", "");
-        if (groupId.isEmpty()) return;
+    static final class FollowUp {
+        final JSONObject acceptPacket;
+        final JSONObject republishPacket;
+        final JSONObject syncPacket;
+        final String rejoinGroupId;
+        final String rejoinRoom;
+        final String rejoinTarget;
 
-        switch (type) {
-            case "mls.group.welcome" -> handleWelcome(packet, transport);
-            case "mls.group.proposal" -> handleProposalOrCommit(groupId, packet, false, transport);
-            case "mls.group.commit" -> handleProposalOrCommit(groupId, packet, true, transport);
-            case "mls.group.rejoin_request" -> handleRejoinRequest(packet, transport);
-            default -> {}
+        FollowUp(JSONObject acceptPacket, JSONObject republishPacket, JSONObject syncPacket,
+                 String rejoinGroupId, String rejoinRoom, String rejoinTarget) {
+            this.acceptPacket = acceptPacket;
+            this.republishPacket = republishPacket;
+            this.syncPacket = syncPacket;
+            this.rejoinGroupId = rejoinGroupId;
+            this.rejoinRoom = rejoinRoom;
+            this.rejoinTarget = rejoinTarget;
         }
     }
 
-    private void handleWelcome(JSONObject packet, RecoveryBackupClient.Transport transport)
+    void handleMlsEvent(JSONObject packet, RecoveryBackupClient.Transport transport)
             throws IOException, JSONException {
+        FollowUp followUp = applyIncomingMlsFrameSync(packet);
+        if (followUp != null) {
+            dispatchFollowUp(followUp, transport);
+        }
+    }
+
+    FollowUp applyIncomingMlsFrameSync(JSONObject packet) throws IOException, JSONException {
+        String type = packet.optString("type", "");
+        String groupId = packet.optString("group_id", "");
+        if (groupId.isEmpty()) return null;
+
+        return switch (type) {
+            case "mls.group.welcome" -> applyWelcomeSync(packet);
+            case "mls.group.proposal" -> applyProposalOrCommitSync(groupId, packet, false);
+            case "mls.group.commit" -> applyProposalOrCommitSync(groupId, packet, true);
+            case "mls.group.rejoin_request" -> applyRejoinRequestSync(packet);
+            default -> null;
+        };
+    }
+
+    void dispatchFollowUp(FollowUp followUp, RecoveryBackupClient.Transport transport)
+            throws IOException, JSONException {
+        if (followUp == null || transport == null) return;
+        if (followUp.acceptPacket != null) {
+            transport.request(followUp.acceptPacket);
+        }
+        if (followUp.republishPacket != null) {
+            transport.request(followUp.republishPacket);
+        }
+        if (followUp.syncPacket != null) {
+            transport.request(followUp.syncPacket);
+        }
+        if (followUp.rejoinTarget != null && !followUp.rejoinTarget.isEmpty()) {
+            boolean alreadyInRoster = currentMembers(followUp.rejoinGroupId)
+                    .contains(followUp.rejoinTarget.toLowerCase(Locale.ROOT));
+            if (alreadyInRoster) {
+                try {
+                    commitRemoveMember(transport, followUp.rejoinRoom, followUp.rejoinGroupId, followUp.rejoinTarget);
+                } catch (IOException ignored) {
+                    // Proceed to re-add even if removal raced with another member.
+                }
+            }
+            commitAddMember(transport, followUp.rejoinRoom, followUp.rejoinGroupId, followUp.rejoinTarget, Set.of());
+        }
+    }
+
+    private FollowUp applyWelcomeSync(JSONObject packet) throws IOException, JSONException {
         String welcome = packet.optString("welcome", "");
-        if (welcome.isEmpty()) return;
+        if (welcome.isEmpty()) return null;
         String groupId = packet.getString("group_id");
         String target = packet.optString("target_user_code", "");
         if (!target.equalsIgnoreCase(leafIdentity)) {
             // Online broadcasts welcomes across sibling devices of the same account; ignore siblings cleanly.
-            if (accountOf(target).equalsIgnoreCase(accountCode)) return;
+            if (accountOf(target).equalsIgnoreCase(accountCode)) return null;
             throw new IOException("MLS 邀请的目标身份不匹配");
         }
         long epoch = packet.optLong("epoch", 0L);
@@ -176,6 +228,7 @@ final class MlsSessionManager implements Closeable {
         boolean joinedFresh;
         JSONObject acceptPacket;
         JSONObject republishPacket = null;
+        JSONObject syncPacket = null;
         synchronized (this) {
             ensureOpen();
             if (digest.equals(acceptedWelcomes.get(groupId))) {
@@ -189,10 +242,11 @@ final class MlsSessionManager implements Closeable {
                 persistQuietly();
                 joinedFresh = true;
             }
+            String room = packet.optString("room", "");
             acceptPacket = ChatConnection.packet("mls.group.welcome.accept")
                     .put("protocol_version", MLS_PROTOCOL)
                     .put("group_id", groupId)
-                    .put("room", packet.optString("room", ""))
+                    .put("room", room)
                     .put("target_user_code", leafIdentity)
                     .put("epoch", epoch)
                     .put("proposal_id", packet.optString("proposal_id", ""))
@@ -200,25 +254,26 @@ final class MlsSessionManager implements Closeable {
             if (!actorField().isEmpty()) acceptPacket.put("user_code", actorField());
             if (joinedFresh) {
                 republishPacket = buildPublishKeyPackagePacket();
+                syncPacket = ChatConnection.packet("mls.group.sync")
+                        .put("group_id", groupId)
+                        .put("room", room)
+                        .put("epoch", epoch);
+                if (!actorField().isEmpty()) syncPacket.put("user_code", actorField());
             }
         }
-        transport.request(acceptPacket);
-        if (republishPacket != null) {
-            transport.request(republishPacket);
-        }
+        return new FollowUp(acceptPacket, republishPacket, syncPacket, null, null, null);
     }
 
-    private void handleProposalOrCommit(String groupId, JSONObject packet, boolean isCommit,
-                                        RecoveryBackupClient.Transport transport)
+    private FollowUp applyProposalOrCommitSync(String groupId, JSONObject packet, boolean isCommit)
             throws IOException, JSONException {
         String encoded = packet.optString(isCommit ? "commit" : "proposal", "");
-        if (encoded.isEmpty()) return;
+        if (encoded.isEmpty()) return null;
         long msgEpoch = packet.optLong("epoch", 0L);
         long needSyncEpoch = -1L;
         synchronized (this) {
             ensureOpen();
             long localEpoch = backend.epoch(handle, groupId);
-            if (localEpoch < 0 || msgEpoch <= localEpoch) return;
+            if (localEpoch < 0 || msgEpoch <= localEpoch) return null;
             if (localEpoch + 1L != msgEpoch) {
                 needSyncEpoch = localEpoch;
             } else {
@@ -226,21 +281,21 @@ final class MlsSessionManager implements Closeable {
                 if (isCommit) backend.handleCommit(handle, groupId, bytes);
                 else backend.handleProposal(handle, groupId, bytes);
                 persistQuietly();
-                return;
+                return null;
             }
         }
-        if (needSyncEpoch >= 0 && transport != null) {
+        if (needSyncEpoch >= 0) {
             JSONObject sync = ChatConnection.packet("mls.group.sync")
                     .put("group_id", groupId)
                     .put("room", packet.optString("room", ""))
                     .put("epoch", needSyncEpoch);
             if (!actorField().isEmpty()) sync.put("user_code", actorField());
-            transport.request(sync);
+            return new FollowUp(null, null, sync, null, null, null);
         }
+        return null;
     }
 
-    private void handleRejoinRequest(JSONObject packet, RecoveryBackupClient.Transport transport)
-            throws IOException, JSONException {
+    private FollowUp applyRejoinRequestSync(JSONObject packet) throws IOException, JSONException {
         String groupId = packet.getString("group_id");
         String action = packet.optString("action", "");
         if ("reset".equalsIgnoreCase(action)) {
@@ -250,18 +305,17 @@ final class MlsSessionManager implements Closeable {
                 acceptedWelcomes.remove(groupId);
                 persistQuietly();
             }
-            return;
+            return null;
         }
         String target = packet.optString("target_user_code", "").toLowerCase(Locale.ROOT);
-        if (target.isEmpty() || target.equalsIgnoreCase(leafIdentity)) return;
+        if (target.isEmpty() || target.equalsIgnoreCase(leafIdentity)) return null;
         boolean hasGroup;
         synchronized (this) {
             ensureOpen();
             hasGroup = backend.epoch(handle, groupId) >= 0;
         }
-        if (hasGroup && transport != null) {
-            commitAddMember(transport, packet.optString("room", ""), groupId, target);
-        }
+        if (!hasGroup) return null;
+        return new FollowUp(null, null, null, groupId, packet.optString("room", ""), target);
     }
 
     void ensureEncryptedGroup(String groupId, String scope, List<String> targetAccounts,
@@ -280,6 +334,22 @@ final class MlsSessionManager implements Closeable {
                 .put("epoch", Math.max(localEpoch, 0L));
         if (!actorField().isEmpty()) syncReq.put("user_code", actorField());
         JSONObject syncReply = transport.request(syncReq);
+        for (int page = 0; page < 4 && "synced".equals(syncReply.optString("content")); page++) {
+            long currentLocal;
+            synchronized (this) {
+                ensureOpen();
+                currentLocal = backend.epoch(handle, groupId);
+            }
+            if (currentLocal < 0 || currentLocal >= syncReply.optLong("epoch", 0L)) {
+                break;
+            }
+            JSONObject nextSync = ChatConnection.packet("mls.group.sync")
+                    .put("group_id", groupId)
+                    .put("room", scope)
+                    .put("epoch", currentLocal);
+            if (!actorField().isEmpty()) nextSync.put("user_code", actorField());
+            syncReply = transport.request(nextSync);
+        }
 
         if ("not_found".equals(syncReply.optString("content"))) {
             JSONObject createReq = ChatConnection.packet("mls.group.create")
@@ -308,8 +378,27 @@ final class MlsSessionManager implements Closeable {
                 JSONArray users = syncReply.optJSONArray("users");
                 boolean soleSelf = users == null || users.length() == 0
                         || (users.length() == 1 && leafIdentity.equalsIgnoreCase(users.optString(0)));
-                requestRejoin(transport, groupId, scope, soleSelf);
-                if (soleSelf) {
+                // Either side of a DM may restart it, so a device that lost its keys starts a new DM
+                // group and adds the peer's devices from their key packages instead of waiting for the
+                // peer to come online. A group still waits for a member to add this device back.
+                boolean restartDm = !soleSelf && groupId.startsWith(DM_GROUP_PREFIX);
+                JSONObject rejoinReply = requestRejoin(transport, groupId, scope, soleSelf || restartDm);
+                if (restartDm && "reset".equals(rejoinReply.optString("content"))) {
+                    JSONObject createReq = ChatConnection.packet("mls.group.create")
+                            .put("group_id", groupId)
+                            .put("room", scope);
+                    if (!actorField().isEmpty()) createReq.put("user_code", actorField());
+                    if (!"created".equals(transport.request(createReq).optString("content"))) {
+                        throw new IOException("重建加密私聊失败，请稍后重试");
+                    }
+                    synchronized (this) {
+                        ensureOpen();
+                        backend.create(handle, groupId);
+                        persistQuietly();
+                    }
+                    // The members the server listed belonged to the old group.
+                    syncReply.remove("users");
+                } else if (soleSelf) {
                     JSONObject createReq = ChatConnection.packet("mls.group.create")
                             .put("group_id", groupId)
                             .put("room", scope);
@@ -328,34 +417,45 @@ final class MlsSessionManager implements Closeable {
             }
         }
 
+        Set<String> serverMembers = new HashSet<>();
+        JSONArray syncUsers = syncReply.optJSONArray("users");
+        if (syncUsers != null) {
+            for (int i = 0; i < syncUsers.length(); i++) {
+                String m = syncUsers.optString(i, "").trim().toLowerCase(Locale.ROOT);
+                if (!m.isEmpty()) serverMembers.add(m);
+            }
+        }
         Set<String> roster = currentMembers(groupId);
+        Set<String> knownMembers = new HashSet<>(roster);
+        knownMembers.addAll(serverMembers);
         boolean includeSelfSiblings = leafIdentity.contains("#");
         for (String account : targetAccounts) {
             String lower = account.trim().toLowerCase(Locale.ROOT);
             if (lower.isEmpty()) continue;
             if (lower.equals(accountCode) && !includeSelfSiblings) continue;
-            if (!includeSelfSiblings && roster.contains(lower)) continue;
+            if (!includeSelfSiblings && knownMembers.contains(lower)) continue;
             try {
-                commitAddMember(transport, scope, groupId, lower);
+                commitAddMember(transport, scope, groupId, lower, knownMembers);
             } catch (IOException ignored) {
                 // Offline peer without published key package yet will be added when they come online.
             }
         }
     }
 
-    private void requestRejoin(RecoveryBackupClient.Transport transport, String groupId, String scope, boolean reset)
+    private JSONObject requestRejoin(RecoveryBackupClient.Transport transport, String groupId, String scope, boolean reset)
             throws IOException, JSONException {
         JSONObject req = ChatConnection.packet("mls.group.rejoin_request")
                 .put("group_id", groupId)
                 .put("room", scope);
         if (reset) req.put("action", "reset");
         if (!actorField().isEmpty()) req.put("user_code", actorField());
-        transport.request(req);
+        return transport.request(req);
     }
 
     private void commitAddMember(RecoveryBackupClient.Transport transport, String scope, String groupId,
-                                 String target) throws IOException, JSONException {
+                                 String target, Set<String> knownMembers) throws IOException, JSONException {
         if (target.contains("#")) {
+            if (knownMembers.contains(target.toLowerCase(Locale.ROOT))) return;
             commitAddLeaf(transport, scope, groupId, target, null);
             return;
         }
@@ -372,7 +472,8 @@ final class MlsSessionManager implements Closeable {
                 if (sp <= 0 || sp + 1 >= entry.length()) continue;
                 String leaf = entry.substring(0, sp);
                 String kpB64 = entry.substring(sp + 1);
-                if (leaf.equalsIgnoreCase(leafIdentity)) continue;
+                String lowerLeaf = leaf.toLowerCase(Locale.ROOT);
+                if (lowerLeaf.equals(leafIdentity) || knownMembers.contains(lowerLeaf)) continue;
                 try {
                     commitAddLeaf(transport, scope, groupId, leaf, kpB64);
                 } catch (IOException ignored) {
@@ -381,11 +482,66 @@ final class MlsSessionManager implements Closeable {
             }
             return;
         }
-        if (target.equalsIgnoreCase(leafIdentity)) return;
+        String lowerTarget = target.toLowerCase(Locale.ROOT);
+        if (lowerTarget.equals(leafIdentity) || knownMembers.contains(lowerTarget)) return;
         String kp = pkgReply.optString("key_package", "");
         if (!kp.isEmpty()) {
             commitAddLeaf(transport, scope, groupId, target, kp);
         }
+    }
+
+    private void commitRemoveMember(RecoveryBackupClient.Transport transport, String scope, String groupId,
+                                    String memberLeaf) throws IOException, JSONException {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            JSONObject staged;
+            synchronized (this) {
+                ensureOpen();
+                if (!currentMembersLocked(groupId).contains(memberLeaf.toLowerCase(Locale.ROOT))) {
+                    return;
+                }
+                staged = new JSONObject(backend.removeStaged(handle, groupId, memberLeaf));
+            }
+            long nextEpoch = staged.getLong("epoch");
+            String proposalId = "rm-" + UUID.randomUUID();
+            String proposalB64 = staged.getString("proposal");
+            String commitB64 = staged.getString("commit");
+            try {
+                JSONObject propReq = ChatConnection.packet("mls.group.proposal")
+                        .put("protocol_version", MLS_PROTOCOL)
+                        .put("room", scope)
+                        .put("group_id", groupId)
+                        .put("epoch", nextEpoch)
+                        .put("proposal_id", proposalId)
+                        .put("action", "remove")
+                        .put("target_user_code", memberLeaf)
+                        .put("proposal", proposalB64);
+                if (!actorField().isEmpty()) propReq.put("user_code", actorField());
+                transport.request(propReq);
+
+                JSONObject commitReq = ChatConnection.packet("mls.group.commit")
+                        .put("protocol_version", MLS_PROTOCOL)
+                        .put("room", scope)
+                        .put("group_id", groupId)
+                        .put("epoch", nextEpoch)
+                        .put("proposal_id", proposalId)
+                        .put("commit", commitB64);
+                if (!actorField().isEmpty()) commitReq.put("user_code", actorField());
+                transport.request(commitReq);
+            } catch (ChatConnection.StaleEpochException stale) {
+                rollbackAndSync(transport, scope, groupId);
+                continue;
+            } catch (IOException error) {
+                rollbackPendingOnly(groupId);
+                throw error;
+            }
+            synchronized (this) {
+                ensureOpen();
+                backend.applyPendingCommit(handle, groupId);
+                persistQuietly();
+            }
+            return;
+        }
+        throw new IOException("并发移除成员重试次数已用尽，请稍后再试");
     }
 
     private void commitAddLeaf(RecoveryBackupClient.Transport transport, String scope, String groupId,

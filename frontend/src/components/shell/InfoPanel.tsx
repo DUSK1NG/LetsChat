@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import type { ReactNode } from 'react';
-import { Lock, MessageSquare, Settings2, SlidersHorizontal, X } from 'lucide-react';
+import { MessageSquare, Settings2, SlidersHorizontal, X } from 'lucide-react';
 
 import type { BridgeState, MemberSummary } from '../../bridge/types';
 import { cn } from '../../lib/cn';
@@ -60,7 +60,6 @@ export function InfoPanel({ state, open, overlay, onClose, onStartDirect, onView
                 <p className="num text-small text-ink-2">
                   {isRoom ? <>{state.members.length} 名成员，<span aria-label="在线成员数量">{online}</span> 人在线</> : conversation.kind === 'dm' && `#${conversation.userCode}`}
                 </p>
-                {conversation.mls && <p className="inline-flex items-center gap-1 text-small text-ink-2"><Lock size={12} aria-hidden="true" />消息与附件端到端加密</p>}
                 {isRoom && canManage && onManageRoom && (
                   <Button variant="outline" size="sm" className="mt-2" onClick={onManageRoom}><SlidersHorizontal size={16} aria-hidden="true" />频道管理</Button>
                 )}
