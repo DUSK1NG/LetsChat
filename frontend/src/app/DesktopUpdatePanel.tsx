@@ -10,7 +10,10 @@ const sourceOptions: { value: UpdateSource; label: string }[] = [
   { value: 'github', label: 'GitHub 官方源' }, { value: 'mirror', label: '国内镜像源' }
 ];
 /** Checking, downloading and installing a desktop update, from GitHub or from the mirror. */
-export function DesktopUpdatePanel({ edition }: { edition: BridgeState['edition'] }) {
+export function DesktopUpdatePanel({ edition, onUpdateFound }: {
+  edition: BridgeState['edition'];
+  onUpdateFound?: (update: DesktopUpdate) => void;
+}) {
   const settings = useAppSettings();
   const source = settings.updateSource;
   const [api] = useState(desktopUpdateRuntime);
@@ -35,6 +38,7 @@ export function DesktopUpdatePanel({ edition }: { edition: BridgeState['edition'
       const found = await api.check(source);
       setUpdate(found);
       setCurrent(found === null);
+      if (found) onUpdateFound?.(found);
     } catch (failure) {
       setError(String(failure));
     } finally {

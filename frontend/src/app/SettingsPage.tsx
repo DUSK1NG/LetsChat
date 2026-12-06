@@ -13,12 +13,19 @@ import { SegmentedRadio, Select, Switch } from '../components/ui/controls';
 import { IconButton } from '../components/ui/icon-button';
 import { cn } from '../lib/cn';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
+import type { DesktopUpdate } from './runtimeBridge';
 import { BotPersonaSection } from './BotPersonaSection';
 import { BotSettingsSection } from './BotSettingsSection';
 import { MultiBotSection } from './MultiBotSection';
 import { RecoveryBackupSection } from './RecoveryBackupSection';
 
-type SettingsPageProps = { bridge: ChatBridgeClient; state: BridgeState; onBack(): void; onShowReleaseNotes?(): void };
+type SettingsPageProps = {
+  bridge: ChatBridgeClient;
+  state: BridgeState;
+  onBack(): void;
+  onShowReleaseNotes?(): void;
+  onManualUpdateFound?(update: DesktopUpdate): void;
+};
 type Category = 'account' | 'appearance' | 'notifications' | 'privacy' | 'bot' | 'about';
 
 const performanceDiagnosticsEnabled = import.meta.env.VITE_ENABLE_PERFORMANCE_DIAGNOSTICS !== 'false';
@@ -58,7 +65,7 @@ const scrollMotionOptions: { value: ScrollMotion; label: string }[] = [
 const modeLabels: Record<string, string> = { Automatic: '自动', High: '高性能', Balanced: '均衡', 'Power Saving': '省电' };
 
 /** Settings (spec §10): category list on the left, the chosen category on the right. */
-export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes }: SettingsPageProps) {
+export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManualUpdateFound }: SettingsPageProps) {
   const settings = useAppSettings();
   const systemReducedMotion = usePrefersReducedMotion();
   const [category, setCategory] = useState<Category>('account');
@@ -155,12 +162,12 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes }: Sett
                 <div className="flex items-center gap-4 px-4 py-4">
                   <LChatMark className="size-12 shrink-0" />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <strong className="text-name font-semibold">LetsChat {currentRelease.version}</strong>
-                    <small className="text-small text-ink-2">{currentRelease.codename} · {currentRelease.date}</small>
+                    <strong className="num text-name font-semibold">LetsChat v{currentRelease.version}</strong>
+                    <small className="num text-small text-ink-2">{currentRelease.date}</small>
                   </span>
                   {onShowReleaseNotes && <Button variant="secondary" onClick={onShowReleaseNotes}><Sparkles size={16} aria-hidden="true" />版本说明</Button>}
                 </div>
-                <DesktopUpdatePanel edition="online" />
+                <DesktopUpdatePanel edition="online" onUpdateFound={onManualUpdateFound} />
               </Group>
             )}
           </div>

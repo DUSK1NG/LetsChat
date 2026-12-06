@@ -3,7 +3,6 @@ export type ReleaseSectionKind = 'new' | 'improved' | 'fixed';
 
 export type ReleaseNotes = {
   version: string;
-  codename: string;
   date: string;
   headline: string;
   summary: string;
@@ -12,9 +11,8 @@ export type ReleaseNotes = {
 
 export const currentRelease: ReleaseNotes = {
   version: '2.0.1',
-  codename: '双模合一 · 动效回归',
   date: '2026-12-05',
-  headline: 'LetsChat 2.0.1',
+  headline: 'LetsChat v2.0.1',
   summary: '修复 Android 2.0.0 登录后闪退，桌面端在线与局域网正式合二为一，全端安装包统一更名为 LetsChat，恢复包含光标追随在内的全套动效并补强日常手感。',
   sections: [
     {

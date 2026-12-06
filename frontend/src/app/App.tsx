@@ -8,13 +8,15 @@ import { WorkspacePage } from './WorkspacePage';
 import { SettingsPage } from './SettingsPage';
 import { LanModePage, LocalHostPage, ModeSelectionPage, OnlineAccountPage, RemoteConnectionPage, type ConnectionMode } from './ConnectPages';
 import { useFrameTelemetry } from '../performance/useFrameTelemetry';
-import { useAppearanceAttributes, useAppSettings, useResolvedEffects, useResolvedTheme } from '../state/appSettings';
+import { saveAppSettings, useAppearanceAttributes, useAppSettings, useResolvedEffects, useResolvedTheme } from '../state/appSettings';
 import { setMotionScale } from '../lib/motion';
 import { useInputMotion } from '../lib/inputMotion';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { Toaster, toast } from '../components/ui/toast';
+import { UpdateAvailableDialog } from '../components/dialogs/UpdateAvailableDialog';
 import { ReleaseNotesCard } from '../changelog/ReleaseNotesCard';
 import { currentRelease, hasSeenRelease, markReleaseSeen } from '../changelog/releaseNotes';
+import { useAutoUpdateCheck } from './useAutoUpdateCheck';
 import '../styles/global.css';
 
 type AppProps = { bridge: ChatBridgeClient };
@@ -68,6 +70,10 @@ export function App({ bridge }: AppProps) {
   useInputMotion(effectiveEffects && settings.newText === 'fade', effectiveEffects && settings.caretMotion);
   const [releaseOpen, setReleaseOpen] = useState(false);
   const closeRelease = useCallback(() => setReleaseOpen(false), []);
+  const autoUpdate = useAutoUpdateCheck(settings.updateSource);
+  const changeUpdateSource = useCallback((nextSource: 'github' | 'mirror') => {
+    saveAppSettings({ ...settings, updateSource: nextSource });
+  }, [settings]);
 
   useEffect(() => bridge.subscribeBridgeError((error) => {
     toast.error(error.message);
@@ -81,8 +87,8 @@ export function App({ bridge }: AppProps) {
   useEffect(() => {
     if (hasSeenRelease()) return;
     markReleaseSeen();
-    toast(`已更新到 LetsChat ${currentRelease.version}`, {
-      id: `release-${currentRelease.version}`, description: currentRelease.headline, duration: 8000,
+    toast(`已更新到 LetsChat v${currentRelease.version}`, {
+      id: `release-${currentRelease.version}`, description: currentRelease.date, duration: 8000,
       action: { label: '查看', onClick: () => setReleaseOpen(true) }
     });
   }, []);
@@ -148,7 +154,15 @@ export function App({ bridge }: AppProps) {
       onJoinGuest={() => { setConnectionMode('guest'); setPage('connect'); }}
       hostAvailable={hostAvailable} hostUnavailableReason={hostUnavailableReason} />;
   } else if (page === 'settings') {
-    content = <SettingsPage bridge={bridge} state={state} onBack={() => setPage('workspace')} onShowReleaseNotes={() => setReleaseOpen(true)} />;
+    content = (
+      <SettingsPage
+        bridge={bridge}
+        state={state}
+        onBack={() => setPage('workspace')}
+        onShowReleaseNotes={() => setReleaseOpen(true)}
+        onManualUpdateFound={autoUpdate.openForManualUpdate}
+      />
+    );
   } else if (page === 'workspace' && (state.connection.phase === 'connected' || state.connection.phase === 'reconnecting')) {
     content = <WorkspacePage bridge={bridge} state={state} theme={theme} drafts={drafts} onDraftChange={changeDraft}
       onSettings={() => setPage('settings')} onReconnect={openModeHub}
@@ -185,6 +199,16 @@ export function App({ bridge }: AppProps) {
           <div key={view} className="view-enter h-full w-full">{content}</div>
         </div>
         <ReleaseNotesCard open={releaseOpen} onClose={closeRelease} />
+        <UpdateAvailableDialog
+          open={autoUpdate.open}
+          update={autoUpdate.available}
+          edition={state.edition}
+          source={settings.updateSource}
+          onSourceChange={changeUpdateSource}
+          onRecheckSource={autoUpdate.recheckSource}
+          onDismiss={autoUpdate.dismiss}
+          api={autoUpdate.api}
+        />
         <Toaster />
       </TooltipProvider>
     </MotionConfig>
