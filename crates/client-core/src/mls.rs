@@ -28,6 +28,18 @@ const SNAPSHOT_VERSION: u8 = 1;
 const SNAPSHOT_ALG: &str = "chacha20poly1305-v1";
 const SNAPSHOT_NONCE_LEN: usize = 12;
 const MAX_SNAPSHOT_EPOCHS: u64 = 64;
+/// Backdate newly minted KeyPackage and creator LeafNode lifetimes by 5 minutes
+/// so small positive clock skew against the server or peers does not trigger
+/// `InvalidLifetime` rejections.
+pub const KEY_PACKAGE_BACKDATE_SECS: u64 = 300;
+
+fn backdated_mls_time() -> mls_rs::time::MlsTime {
+    mls_rs::time::MlsTime::from(
+        mls_rs::time::MlsTime::now()
+            .seconds_since_epoch()
+            .saturating_sub(KEY_PACKAGE_BACKDATE_SECS),
+    )
+}
 
 type Config = WithKeyPackageRepo<
     InMemoryKeyPackageStorage,
@@ -225,7 +237,7 @@ impl Mls {
         let package = self.client.generate_key_package_message(
             Default::default(),
             Default::default(),
-            None,
+            Some(backdated_mls_time()),
         )?;
         bare(&package, 5)
     }
@@ -236,7 +248,7 @@ impl Mls {
             id.as_bytes().to_vec(),
             Default::default(),
             Default::default(),
-            None,
+            Some(backdated_mls_time()),
         )?;
         group.write_to_storage()?;
         self.groups.insert(id.into(), group);
@@ -864,6 +876,24 @@ mod tests {
         assert!(alice_pc.unprotect(dm_gid, &ct_prefix, "b00").is_err());
         let ct_valid = bob_pc.protect(dm_gid, b"from bob")?;
         assert_eq!(alice_pc.unprotect(dm_gid, &ct_valid, "B002")?, b"from bob");
+        Ok(())
+    }
+
+    #[test]
+    fn key_package_and_group_creation_backdate_not_before_for_clock_skew() -> Result<()> {
+        let mut alice = Mls::new("a001")?;
+        let bob = Mls::new("b002")?;
+
+        let kp_bytes = bob.key_package()?;
+        let now_secs = mls_rs::time::MlsTime::now().seconds_since_epoch();
+        let lagging_clock = mls_rs::time::MlsTime::from(now_secs.saturating_sub(120));
+
+        alice.create("room-clock-skew")?;
+        let add = alice.add("room-clock-skew", &kp_bytes, "b002")?;
+        let welcome = wrap(&add.welcome, 3)?;
+        bob.client
+            .join_group(None, &welcome, Some(lagging_clock))
+            .expect("joiner with a 2-minute lagging clock should accept creator and key package lifetimes");
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lan_chat_protocol::{MAX_FRAME_BYTES, Message};
 use ring::digest::{SHA256, digest};
@@ -28,6 +28,7 @@ const RETENTION_HOURS: i64 = 24;
 pub(crate) const MAX_BYTES_PER_CREATOR: i64 = 4 * 1024 * 1024;
 pub(crate) const MAX_BYTES_PER_ROOM: i64 = 16 * 1024 * 1024;
 pub(crate) const MAX_GROUPS_PER_CREATOR: i64 = 512;
+pub(crate) const KEY_PACKAGE_CLOCK_SKEW_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StaleEpoch {
@@ -151,13 +152,48 @@ pub(crate) fn opaque(value: &str, reason: &'static str) -> Result<()> {
 }
 
 pub(crate) fn validate_package_identity(encoded: &str, author: &str) -> Result<()> {
-    let bytes = STANDARD.decode(encoded)?;
-    let message = mls_rs::MlsMessage::from_bytes(&[&[0, 1, 0, 5], bytes.as_slice()].concat())?;
+    validate_package_identity_at(encoded, author, mls_rs::time::MlsTime::now())
+}
+
+fn validate_package_identity_at(
+    encoded: &str,
+    author: &str,
+    now: mls_rs::time::MlsTime,
+) -> Result<()> {
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| Rejected("Invalid MLS key package"))?;
+    let message = mls_rs::MlsMessage::from_bytes(&[&[0, 1, 0, 5], bytes.as_slice()].concat())
+        .map_err(|_| Rejected("Invalid MLS key package"))?;
     let verifier = mls_rs::external_client::ExternalClient::builder()
         .crypto_provider(mls_rs_crypto_rustcrypto::RustCryptoProvider::default())
         .identity_provider(mls_rs::identity::basic::BasicIdentityProvider)
         .build();
-    let package = verifier.validate_key_package(message, None)?;
+    let package = match verifier.validate_key_package(message.clone(), Some(now)) {
+        Ok(package) => package,
+        Err(mls_rs::error::MlsError::InvalidLifetime {
+            not_before,
+            not_after,
+            timestamp,
+        }) => {
+            let now_secs = timestamp.seconds_since_epoch();
+            let not_before_secs = not_before.seconds_since_epoch();
+            let not_after_secs = not_after.seconds_since_epoch();
+            if not_after_secs < now_secs {
+                bail!(Rejected("MLS 密钥包已过期，请校准设备系统时间后重试"));
+            }
+            if not_before_secs <= now_secs.saturating_add(KEY_PACKAGE_CLOCK_SKEW_SECS)
+                && not_before_secs <= not_after_secs
+            {
+                verifier
+                    .validate_key_package(message, Some(not_before))
+                    .map_err(|_| Rejected("Invalid MLS key package"))?
+            } else {
+                bail!(Rejected("设备时间偏差过大，请校准系统时间后重试"));
+            }
+        }
+        Err(_) => bail!(Rejected("Invalid MLS key package")),
+    };
     ensure!(
         package
             .signing_identity()
@@ -873,4 +909,115 @@ pub(crate) fn pending_welcomes(store: &Store, target_account: &str) -> Result<Ve
         });
     }
     Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mls_rs::{
+        CipherSuite, CipherSuiteProvider, Client, CryptoProvider,
+        identity::{
+            SigningIdentity,
+            basic::{BasicCredential, BasicIdentityProvider},
+        },
+        time::MlsTime,
+    };
+    use mls_rs_crypto_rustcrypto::RustCryptoProvider;
+
+    fn make_key_package(identity: &str, timestamp: MlsTime) -> String {
+        let crypto = RustCryptoProvider::default();
+        let cs = crypto
+            .cipher_suite_provider(CipherSuite::CURVE25519_AES128)
+            .expect("cipher suite");
+        let (secret_key, public_key) = cs.signature_key_generate().expect("signature key");
+        let signing_identity = SigningIdentity::new(
+            BasicCredential::new(identity.as_bytes().to_vec()).into_credential(),
+            public_key,
+        );
+        let client = Client::builder()
+            .crypto_provider(crypto)
+            .identity_provider(BasicIdentityProvider)
+            .signing_identity(signing_identity, secret_key, CipherSuite::CURVE25519_AES128)
+            .build();
+        let msg = client
+            .generate_key_package_message(Default::default(), Default::default(), Some(timestamp))
+            .expect("key package");
+        let bytes = msg.to_bytes().expect("serialize key package");
+        assert_eq!(&bytes[..4], &[0, 1, 0, 5]);
+        STANDARD.encode(&bytes[4..])
+    }
+
+    #[test]
+    fn validate_package_identity_allows_bounded_future_clock_skew() {
+        let now = MlsTime::now().seconds_since_epoch();
+        let small_skew = make_key_package("a001", MlsTime::from(now + 5));
+        let max_skew = make_key_package("a001", MlsTime::from(now + 295));
+
+        validate_package_identity(&small_skew, "a001")
+            .expect("small positive clock skew should be accepted");
+        validate_package_identity(&max_skew, "A001")
+            .expect("clock skew within 5 minutes should be accepted");
+    }
+
+    #[test]
+    fn validate_package_identity_rejects_excessive_future_clock_skew_as_rejected() {
+        let now = MlsTime::now().seconds_since_epoch();
+        let too_far = make_key_package("a001", MlsTime::from(now + 305));
+
+        let err = validate_package_identity(&too_far, "a001")
+            .expect_err("clock skew beyond 5 minutes must be rejected");
+        assert!(
+            err.downcast_ref::<Rejected>().is_some(),
+            "expected Rejected error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_package_identity_rejects_expired_package_as_rejected() {
+        let now = MlsTime::now().seconds_since_epoch();
+        let expired = make_key_package("a001", MlsTime::from(now.saturating_sub(400 * 86_400)));
+
+        let err = validate_package_identity(&expired, "a001")
+            .expect_err("expired key package must be rejected");
+        assert!(
+            err.downcast_ref::<Rejected>().is_some(),
+            "expected Rejected error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_package_identity_rejects_identity_mismatch_and_malformed_bytes() {
+        let now = MlsTime::now();
+        let valid = make_key_package("a001", now);
+
+        let mismatch = validate_package_identity(&valid, "b002")
+            .expect_err("identity mismatch must be rejected");
+        assert!(mismatch.downcast_ref::<Rejected>().is_some());
+
+        let malformed = validate_package_identity("bm90LWEta2V5LXBhY2thZ2U=", "a001")
+            .expect_err("malformed key package must be rejected");
+        assert!(
+            malformed.downcast_ref::<Rejected>().is_some(),
+            "expected Rejected error for malformed key package, got: {malformed:?}"
+        );
+    }
+
+    #[test]
+    fn validate_package_identity_at_enforces_exact_skew_boundary() {
+        let base = 1_800_000_000u64;
+        let at_limit = make_key_package(
+            "a001",
+            MlsTime::from(base + KEY_PACKAGE_CLOCK_SKEW_SECS),
+        );
+        let over_limit = make_key_package(
+            "a001",
+            MlsTime::from(base + KEY_PACKAGE_CLOCK_SKEW_SECS + 1),
+        );
+
+        validate_package_identity_at(&at_limit, "a001", MlsTime::from(base))
+            .expect("exact 300s skew boundary should be accepted");
+        let err = validate_package_identity_at(&over_limit, "a001", MlsTime::from(base))
+            .expect_err("301s skew must be rejected");
+        assert!(err.downcast_ref::<Rejected>().is_some());
+    }
 }
