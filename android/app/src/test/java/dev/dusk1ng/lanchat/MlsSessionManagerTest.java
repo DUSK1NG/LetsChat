@@ -65,6 +65,8 @@ public class MlsSessionManagerTest {
         private final Map<Long, Map<String, Set<String>>> rosters = new HashMap<>();
         private final Map<Long, Map<String, String>> pendingAdd = new HashMap<>();
         int discardCalls = 0;
+        /** Members a welcome brings in besides the joining device itself. */
+        final Set<String> welcomeRoster = new HashSet<>();
 
         @Override
         public long init(String identity) {
@@ -102,7 +104,7 @@ public class MlsSessionManagerTest {
         @Override
         public void join(long handle, String groupId, byte[] welcome) {
             epochs.get(handle).put(groupId, 1L);
-            Set<String> set = new HashSet<>();
+            Set<String> set = new HashSet<>(welcomeRoster);
             set.add(identities.get(handle));
             rosters.get(handle).put(groupId, set);
         }
@@ -287,7 +289,30 @@ public class MlsSessionManagerTest {
         }
     }
 
-    private static RecoveryBackupClient.Transport existingGroupTransport(List<JSONObject> sent, JSONArray serverMembers) {
+    private interface KeyPackageStub {
+        JSONObject reply(String target) throws IOException, org.json.JSONException;
+    }
+
+    private static String keyPackage(String leaf) {
+        return Base64.encodeToString(("kp:" + leaf).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+
+    private static JSONObject keyPackageUsers(String... leaves) throws org.json.JSONException {
+        JSONArray users = new JSONArray();
+        for (String leaf : leaves) users.put(leaf + " " + keyPackage(leaf));
+        return ChatConnection.packet("mls.key_package.fetch").put("users", users);
+    }
+
+    private static int indexOfPacket(List<JSONObject> sent, String type, String key, String value) {
+        for (int i = 0; i < sent.size(); i++) {
+            JSONObject p = sent.get(i);
+            if (type.equals(p.optString("type")) && value.equals(p.optString(key))) return i;
+        }
+        return -1;
+    }
+
+    private static RecoveryBackupClient.Transport existingGroupTransport(
+            List<JSONObject> sent, JSONArray serverMembers, KeyPackageStub keyPackages) {
         return packet -> {
             sent.add(new JSONObject(packet.toString()));
             String type = packet.getString("type");
@@ -296,8 +321,7 @@ public class MlsSessionManagerTest {
                 case "mls.group.rejoin_request" -> ChatConnection.packet(type)
                         .put("content", "reset".equals(packet.optString("action")) ? "reset" : "requested");
                 case "mls.group.create" -> ChatConnection.packet(type).put("content", "created").put("epoch", 0);
-                case "mls.key_package.fetch" -> ChatConnection.packet(type)
-                        .put("users", new JSONArray().put("b002#pc1 " + Base64.encodeToString("kp:b002#pc1".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP)));
+                case "mls.key_package.fetch" -> keyPackages.reply(packet.optString("target_user_code"));
                 default -> ChatConnection.packet(type).put("content", "stored");
             };
         };
@@ -311,14 +335,62 @@ public class MlsSessionManagerTest {
             List<JSONObject> sent = new ArrayList<>();
             String dmGid = MlsSessionManager.dmGroupId("a001", "b002");
             alice.ensureEncryptedGroup(dmGid, "", List.of("a001", "b002"),
-                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1")));
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"),
+                            target -> "b002".equals(target)
+                                    ? keyPackageUsers("b002#pc1")
+                                    : ChatConnection.packet("mls.key_package.fetch")));
 
-            assertTrue("the DM is restarted, not waited on", sent.stream().anyMatch(p ->
-                    "mls.group.rejoin_request".equals(p.optString("type")) && "reset".equals(p.optString("action"))));
-            assertTrue("the peer's device is added to the restarted DM", sent.stream().anyMatch(p ->
-                    "mls.group.proposal".equals(p.optString("type")) && "b002#pc1".equals(p.optString("target_user_code"))));
+            int reset = -1;
+            for (int i = 0; i < sent.size() && reset < 0; i++) {
+                JSONObject p = sent.get(i);
+                if ("mls.group.rejoin_request".equals(p.optString("type")) && "reset".equals(p.optString("action"))) reset = i;
+            }
+            assertTrue("the DM is restarted, not waited on", reset >= 0);
+            int peerFetch = indexOfPacket(sent, "mls.key_package.fetch", "target_user_code", "b002");
+            assertTrue("the peer's key package is requested by account", peerFetch >= 0);
+            assertTrue("the peer's key package is confirmed before the old group is reset", peerFetch < reset);
+            assertTrue("the peer's device is added to the restarted DM",
+                    indexOfPacket(sent, "mls.group.proposal", "target_user_code", "b002#pc1") >= 0);
             assertTrue(sent.stream().anyMatch(p -> "mls.group.commit".equals(p.optString("type"))));
             assertNotNull(alice.protectTextEnvelope(dmGid, "dm-after-reset", "你好"));
+        }
+    }
+
+    @Test
+    public void aDmIsNotRestartedWhileThePeerHasNoKeyPackage() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        InMemoryMlsBackend backend = new InMemoryMlsBackend();
+        try (MlsSessionManager alice = MlsSessionManager.open(context, "a001#and-dev2", new MemoryKeyProvider(), backend)) {
+            List<JSONObject> sent = new ArrayList<>();
+            String dmGid = MlsSessionManager.dmGroupId("a001", "b002");
+            IOException error = assertThrows(IOException.class, () -> alice.ensureEncryptedGroup(
+                    dmGid, "", List.of("a001", "b002"),
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"),
+                            target -> {
+                                throw new IOException("MLS key package not found");
+                            })));
+            assertTrue(error.getMessage(), error.getMessage().contains("等待"));
+            assertFalse("the working DM group must be kept", sent.stream().anyMatch(p -> "reset".equals(p.optString("action"))));
+            assertFalse(sent.stream().anyMatch(p -> "mls.group.create".equals(p.optString("type"))));
+        }
+    }
+
+    @Test
+    public void aKeyPackageReplyForAnotherAccountIsNotAdded() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        InMemoryMlsBackend backend = new InMemoryMlsBackend();
+        try (MlsSessionManager alice = MlsSessionManager.open(context, "a001#and-dev2", new MemoryKeyProvider(), backend)) {
+            List<JSONObject> sent = new ArrayList<>();
+            String dmGid = MlsSessionManager.dmGroupId("a001", "b002");
+            alice.ensureEncryptedGroup(dmGid, "", List.of("a001", "b002"),
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"),
+                            target -> "b002".equals(target)
+                                    ? keyPackageUsers("c003#x", "b002#pc1")
+                                    : ChatConnection.packet("mls.key_package.fetch")));
+
+            assertTrue("a leaf of another account must not be proposed",
+                    indexOfPacket(sent, "mls.group.proposal", "target_user_code", "c003#x") < 0);
+            assertTrue(indexOfPacket(sent, "mls.group.proposal", "target_user_code", "b002#pc1") >= 0);
         }
     }
 
@@ -330,7 +402,8 @@ public class MlsSessionManagerTest {
             List<JSONObject> sent = new ArrayList<>();
             String groupGid = MlsSessionManager.onlineGroupId("g1");
             assertThrows(IOException.class, () -> alice.ensureEncryptedGroup(groupGid, "g1", List.of("a001", "b002"),
-                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"))));
+                    existingGroupTransport(sent, new JSONArray().put("a001#and-dev1").put("b002#pc1"),
+                            target -> ChatConnection.packet("mls.key_package.fetch"))));
             assertFalse(sent.stream().anyMatch(p -> "reset".equals(p.optString("action"))));
         }
     }
@@ -355,6 +428,7 @@ public class MlsSessionManagerTest {
         Context context = RuntimeEnvironment.getApplication();
         InMemoryMlsBackend backend = new InMemoryMlsBackend();
         MemoryKeyProvider keys = new MemoryKeyProvider();
+        backend.welcomeRoster.addAll(List.of("a001#pc1", "b002#pc2"));
         try (MlsSessionManager bob = MlsSessionManager.open(context, "b002#and-dev1", keys, backend)) {
             List<JSONObject> sent = new ArrayList<>();
             RecoveryBackupClient.Transport transport = packet -> {

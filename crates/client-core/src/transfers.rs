@@ -56,6 +56,33 @@ pub(crate) fn account_of_identity(id: &str) -> &str {
     id.split_once('#').map_or(id, |(account, _)| account)
 }
 
+/// The other account of a DM group id, or `None` for a self DM, a non-DM id, or an id that does
+/// not involve `self_id`.
+fn dm_peer_account(group_id: &str, self_id: &str) -> Option<String> {
+    let (first, second) = group_id.strip_prefix(DM_GROUP_PREFIX)?.split_once(':')?;
+    if first == second {
+        return None;
+    }
+    let own = account_of_identity(self_id).to_ascii_lowercase();
+    if first == own {
+        Some(second.to_owned())
+    } else if second == own {
+        Some(first.to_owned())
+    } else {
+        None
+    }
+}
+
+/// The `leaf key_package` entries of a `mls.key_package.fetch` reply whose leaf belongs to `account`.
+fn account_key_packages<'a>(reply: &'a Message, account: &str) -> Vec<(&'a str, &'a str)> {
+    reply
+        .users
+        .iter()
+        .filter_map(|entry| entry.split_once(' '))
+        .filter(|(leaf, _)| account_of_identity(leaf).eq_ignore_ascii_case(account))
+        .collect()
+}
+
 pub(crate) fn is_bot_peer(code: &str, title: &str) -> bool {
     let code_lower = code.trim().to_ascii_lowercase();
     if code_lower.starts_with("bot") {
@@ -734,21 +761,19 @@ impl Client {
                 .unwrap_or_default()
         };
         if !pkg_reply.users.is_empty() {
-            for entry in &pkg_reply.users {
-                if let Some((leaf, kp_b64)) = entry.split_once(' ') {
-                    let leaf_lower = leaf.to_ascii_lowercase();
-                    if leaf_lower == self_id || known_server_members.contains(&leaf_lower) {
-                        continue;
-                    }
-                    let _ = Box::pin(Self::commit_add_leaf(
-                        network,
-                        scope,
-                        group_id,
-                        leaf,
-                        Some(kp_b64),
-                    ))
-                    .await;
+            for (leaf, kp_b64) in account_key_packages(&pkg_reply, member) {
+                let leaf_lower = leaf.to_ascii_lowercase();
+                if leaf_lower == self_id || known_server_members.contains(&leaf_lower) {
+                    continue;
                 }
+                let _ = Box::pin(Self::commit_add_leaf(
+                    network,
+                    scope,
+                    group_id,
+                    leaf,
+                    Some(kp_b64),
+                ))
+                .await;
             }
             return Ok(());
         }
@@ -976,7 +1001,27 @@ impl Client {
                 // Either side of a DM may restart it, so a device that lost its keys starts a new DM
                 // group and adds the peer's devices from their key packages instead of waiting for
                 // the peer to come online. A group still waits for a member to add this device back.
-                let restart_dm = !sole_self && group_id.starts_with(DM_GROUP_PREFIX);
+                // The old group is only discarded once a key package of the peer's account exists to
+                // rebuild it with.
+                let restart_dm = match dm_peer_account(group_id, &self_id).filter(|_| !sole_self) {
+                    Some(peer) => {
+                        let reply = network
+                            .request(Message {
+                                kind: "mls.key_package.fetch".into(),
+                                protocol_version: MLS.into(),
+                                room: scope.to_owned(),
+                                group_id: group_id.to_owned(),
+                                target_user_code: peer.clone(),
+                                ..Message::default()
+                            })
+                            .await;
+                        reply.is_ok_and(|reply| {
+                            !account_key_packages(&reply, &peer).is_empty()
+                                || (reply.users.is_empty() && !reply.key_package.is_empty())
+                        })
+                    }
+                    None => false,
+                };
                 let rejoin_reply = network
                     .request(Message {
                         kind: "mls.group.rejoin_request".into(),
@@ -1080,6 +1125,16 @@ impl Client {
                 network, scope, group_id, &lower, &known,
             ))
             .await;
+        }
+        if let Some(peer) = dm_peer_account(group_id, &self_id) {
+            let guard = network.crypto.lock().expect("MLS state");
+            let peer_present = guard
+                .as_ref()
+                .and_then(|c| c.mls.members(group_id).ok())
+                .unwrap_or_default()
+                .iter()
+                .any(|m| account_of_identity(m).eq_ignore_ascii_case(&peer));
+            ensure!(peer_present, "对方暂无可用加密钥匙，消息未发送");
         }
         Ok(())
     }
@@ -1958,10 +2013,32 @@ mod tests {
 
     type SentLog = std::sync::Arc<std::sync::Mutex<Vec<Message>>>;
 
+    struct Packages {
+        peer: String,
+        stranger: String,
+    }
+
+    fn key_package_users(users: Vec<String>) -> Option<Message> {
+        Some(Message {
+            users,
+            ..Message::default()
+        })
+    }
+
+    fn server_error(content: &str) -> Option<Message> {
+        Some(Message {
+            kind: "error".into(),
+            content: content.into(),
+            ..Message::default()
+        })
+    }
+
     /// A client whose own device has no MLS state for any group, talking to a server where the
-    /// group already has an earlier device of the same account and peer `b002#pc1`.
+    /// group already has an earlier device of the same account and peer `b002#pc1`. `respond`
+    /// overrides the server's reply to a request; `None` keeps the default reply.
     fn device_without_group_keys(
         name: &str,
+        respond: impl Fn(&Message, &Packages) -> Option<Message> + Send + 'static,
     ) -> Result<(crate::Client, crate::session::Session, SentLog, PathBuf)> {
         struct NullUi;
         impl crate::Ui for NullUi {
@@ -1978,6 +2055,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("cc-mls-{name}-{}", Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("peer"))?;
+        std::fs::create_dir_all(dir.join("stranger"))?;
         let client = crate::Client::new(
             Edition::Online,
             dir.clone(),
@@ -1988,11 +2066,23 @@ mod tests {
         let (alice, _) = Cryptography::load_or_init(&dir, Edition::Online, "a001#pc-2", "alice-secret-123456")?;
         let (peer, _) =
             Cryptography::load_or_init(&dir.join("peer"), Edition::Online, "b002#pc1", "peer-secret-123456")?;
-        let peer_package = STANDARD.encode(peer.mls.key_package()?);
+        let (stranger, _) = Cryptography::load_or_init(
+            &dir.join("stranger"),
+            Edition::Online,
+            "c003#x",
+            "stranger-secret-123456",
+        )?;
+        let packages = Packages {
+            peer: STANDARD.encode(peer.mls.key_package()?),
+            stranger: STANDARD.encode(stranger.mls.key_package()?),
+        };
         let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = sent.clone();
         let session = crate::session::Session::fake_server(move |request| {
             log.lock().expect("sent").push(request.clone());
+            if let Some(reply) = respond(request, &packages) {
+                return reply;
+            }
             let mut reply = Message::default();
             match request.kind.as_str() {
                 "mls.group.sync" => {
@@ -2004,7 +2094,6 @@ mod tests {
                     reply.content = if request.action == "reset" { "reset" } else { "requested" }.into();
                 }
                 "mls.group.create" => reply.content = "created".into(),
-                "mls.key_package.fetch" => reply.users = vec![format!("b002#pc1 {peer_package}")],
                 _ => reply.content = "stored".into(),
             }
             reply
@@ -2015,17 +2104,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_without_dm_keys_restarts_the_dm_instead_of_waiting_for_the_peer() -> Result<()> {
-        let (client, session, sent, dir) = device_without_group_keys("dm-restart")?;
+        let (client, session, sent, dir) = device_without_group_keys("dm-restart", |request, packages| {
+            if request.kind != "mls.key_package.fetch" {
+                return None;
+            }
+            key_package_users(if request.target_user_code == "b002" {
+                vec![format!("b002#pc1 {}", packages.peer)]
+            } else {
+                Vec::new()
+            })
+        })?;
         let gid = dm_mls_group_id("a001", "b002");
         client
             .ensure_group_e2ee(&session.connection, "", &gid, &["a001".into(), "b002".into()])
             .await?;
 
         let sent = sent.lock().expect("sent").clone();
-        assert!(
-            sent.iter().any(|m| m.kind == "mls.group.rejoin_request" && m.action == "reset"),
-            "the DM is restarted, not waited on"
-        );
+        let reset = sent
+            .iter()
+            .position(|m| m.kind == "mls.group.rejoin_request" && m.action == "reset")
+            .expect("the DM is restarted, not waited on");
+        let peer_fetch = sent
+            .iter()
+            .position(|m| m.kind == "mls.key_package.fetch" && m.target_user_code == "b002")
+            .expect("the peer's key package is requested by account");
+        assert!(peer_fetch < reset, "the peer's key package is confirmed before the old group is reset");
         assert!(
             sent.iter().any(|m| m.kind == "mls.group.proposal" && m.target_user_code == "b002#pc1"),
             "the peer's device is added to the restarted DM"
@@ -2039,8 +2142,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dm_is_not_restarted_while_the_peer_has_no_key_package() -> Result<()> {
+        let (client, session, sent, dir) = device_without_group_keys("dm-no-peer-package", |request, _| {
+            if request.kind == "mls.key_package.fetch" && request.target_user_code == "b002" {
+                server_error("MLS key package not found")
+            } else {
+                None
+            }
+        })?;
+        let gid = dm_mls_group_id("a001", "b002");
+        let error = client
+            .ensure_group_e2ee(&session.connection, "", &gid, &["a001".into(), "b002".into()])
+            .await
+            .expect_err("a DM must wait while the peer cannot be added");
+        assert!(error.to_string().contains("等待"), "{error}");
+        let sent = sent.lock().expect("sent").clone();
+        assert!(!sent.iter().any(|m| m.action == "reset"), "the working DM group must be kept");
+        assert!(!sent.iter().any(|m| m.kind == "mls.group.create"));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_key_package_reply_for_another_account_is_not_added() -> Result<()> {
+        let (client, session, sent, dir) = device_without_group_keys("dm-foreign-leaf", |request, packages| {
+            if request.kind != "mls.key_package.fetch" || request.target_user_code != "b002" {
+                return None;
+            }
+            key_package_users(vec![
+                format!("c003#x {}", packages.stranger),
+                format!("b002#pc1 {}", packages.peer),
+            ])
+        })?;
+        let gid = dm_mls_group_id("a001", "b002");
+        client
+            .ensure_group_e2ee(&session.connection, "", &gid, &["a001".into(), "b002".into()])
+            .await?;
+
+        let sent = sent.lock().expect("sent").clone();
+        assert!(
+            !sent.iter().any(|m| m.target_user_code == "c003#x"),
+            "a leaf of another account must not be proposed"
+        );
+        assert!(sent.iter().any(|m| m.kind == "mls.group.proposal" && m.target_user_code == "b002#pc1"));
+        let guard = session.connection.crypto.lock().expect("crypto");
+        let members = guard.as_ref().expect("crypto").mls.members(&gid)?;
+        assert!(!members.iter().any(|m| m.eq_ignore_ascii_case("c003#x")), "{members:?}");
+        assert!(members.iter().any(|m| m.eq_ignore_ascii_case("b002#pc1")), "{members:?}");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dm_without_a_peer_leaf_is_not_ready_for_messages() -> Result<()> {
+        let (client, session, _sent, dir) = device_without_group_keys("dm-no-peer-leaf", |request, packages| {
+            match request.kind.as_str() {
+                "mls.key_package.fetch" if request.target_user_code == "b002" => {
+                    key_package_users(vec![format!("b002#pc1 {}", packages.peer)])
+                }
+                "mls.group.proposal" => server_error("proposal rejected"),
+                _ => None,
+            }
+        })?;
+        let gid = dm_mls_group_id("a001", "b002");
+        let error = client
+            .ensure_group_e2ee(&session.connection, "", &gid, &["a001".into(), "b002".into()])
+            .await
+            .expect_err("a DM without the peer must not accept messages");
+        assert!(error.to_string().contains("对方暂无可用加密钥匙，消息未发送"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_device_without_group_keys_still_waits_for_a_member_to_add_it() -> Result<()> {
-        let (client, session, sent, dir) = device_without_group_keys("group-wait")?;
+        let (client, session, sent, dir) = device_without_group_keys("group-wait", |_, _| None)?;
         let gid = online_mls_group_id("g1");
         let error = client
             .ensure_group_e2ee(&session.connection, "g1", &gid, &["a001".into(), "b002".into()])

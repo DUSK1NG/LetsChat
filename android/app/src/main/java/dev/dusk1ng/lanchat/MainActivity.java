@@ -2696,6 +2696,15 @@ public final class MainActivity extends Activity {
                 boolean isSelfHelper = !group && ownCode != null && ownCode.equalsIgnoreCase(pending.peer().code());
                 boolean isAiBot = !group && !isSelfHelper
                         && MlsSessionManager.isBotPeer(pending.peer().formalBot(), botPlatformAvailable, pending.peer().code(), pending.peer().name());
+                boolean mustEncrypt = group ? e2eeGroupTextAvailable : e2eeDmTextAvailable && !isAiBot;
+                if (mustEncrypt && (mls == null || (!group && ownCode == null))) {
+                    main.post(() -> {
+                        if (connection != session || !pendingTexts.containsKey(id)) return;
+                        failText(id);
+                        toast("加密组件未就绪，消息未发送");
+                    });
+                    return;
+                }
                 JSONObject wire;
                 if (lanMode && group) {
                     if (e2eeGroupTextAvailable && mls != null) {

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -81,6 +82,40 @@ final class MlsSessionManager implements Closeable {
         if (memberId == null) return "";
         int hash = memberId.indexOf('#');
         return (hash >= 0 ? memberId.substring(0, hash) : memberId).toLowerCase(Locale.ROOT);
+    }
+
+    /** The other account of a DM group id; null for a self DM, a non-DM id, or an id without this account. */
+    private String dmPeerAccount(String groupId) {
+        if (!groupId.startsWith(DM_GROUP_PREFIX)) return null;
+        String[] accounts = groupId.substring(DM_GROUP_PREFIX.length()).split(":", 2);
+        if (accounts.length != 2 || accounts[0].equals(accounts[1])) return null;
+        if (accounts[0].equals(accountCode)) return accounts[1];
+        if (accounts[1].equals(accountCode)) return accounts[0];
+        return null;
+    }
+
+    /** The {@code {leaf, keyPackage}} entries of a key package fetch reply whose leaf belongs to {@code account}. */
+    private static List<String[]> accountKeyPackages(JSONObject reply, String account) {
+        List<String[]> entries = new ArrayList<>();
+        JSONArray users = reply.optJSONArray("users");
+        if (users == null) return entries;
+        for (int i = 0; i < users.length(); i++) {
+            String entry = users.optString(i, "");
+            int sp = entry.indexOf(' ');
+            if (sp <= 0 || sp + 1 >= entry.length()) continue;
+            String leaf = entry.substring(0, sp);
+            if (accountOf(leaf).equalsIgnoreCase(account)) entries.add(new String[]{leaf, entry.substring(sp + 1)});
+        }
+        return entries;
+    }
+
+    private JSONObject fetchKeyPackage(RecoveryBackupClient.Transport transport, String scope, String groupId,
+                                       String target) throws IOException, JSONException {
+        return transport.request(ChatConnection.packet("mls.key_package.fetch")
+                .put("protocol_version", MLS_PROTOCOL)
+                .put("room", scope)
+                .put("group_id", groupId)
+                .put("target_user_code", target));
     }
 
     static String onlineGroupId(String groupId) {
@@ -381,7 +416,21 @@ final class MlsSessionManager implements Closeable {
                 // Either side of a DM may restart it, so a device that lost its keys starts a new DM
                 // group and adds the peer's devices from their key packages instead of waiting for the
                 // peer to come online. A group still waits for a member to add this device back.
-                boolean restartDm = !soleSelf && groupId.startsWith(DM_GROUP_PREFIX);
+                // The old group is only discarded once a key package of the peer's account exists to
+                // rebuild it with.
+                String peerAccount = soleSelf ? null : dmPeerAccount(groupId);
+                boolean restartDm = false;
+                if (peerAccount != null) {
+                    try {
+                        JSONObject peerReply = fetchKeyPackage(transport, scope, groupId, peerAccount);
+                        JSONArray peerUsers = peerReply.optJSONArray("users");
+                        restartDm = !accountKeyPackages(peerReply, peerAccount).isEmpty()
+                                || ((peerUsers == null || peerUsers.length() == 0)
+                                && !peerReply.optString("key_package", "").isEmpty());
+                    } catch (IOException peerUnavailable) {
+                        restartDm = false;
+                    }
+                }
                 JSONObject rejoinReply = requestRejoin(transport, groupId, scope, soleSelf || restartDm);
                 if (restartDm && "reset".equals(rejoinReply.optString("content"))) {
                     JSONObject createReq = ChatConnection.packet("mls.group.create")
@@ -440,6 +489,14 @@ final class MlsSessionManager implements Closeable {
                 // Offline peer without published key package yet will be added when they come online.
             }
         }
+        String peer = dmPeerAccount(groupId);
+        if (peer != null) {
+            boolean peerPresent = false;
+            for (String member : currentMembers(groupId)) {
+                if (accountOf(member).equalsIgnoreCase(peer)) peerPresent = true;
+            }
+            if (!peerPresent) throw new IOException("对方暂无可用加密钥匙，消息未发送");
+        }
     }
 
     private JSONObject requestRejoin(RecoveryBackupClient.Transport transport, String groupId, String scope, boolean reset)
@@ -459,19 +516,12 @@ final class MlsSessionManager implements Closeable {
             commitAddLeaf(transport, scope, groupId, target, null);
             return;
         }
-        JSONObject pkgReply = transport.request(ChatConnection.packet("mls.key_package.fetch")
-                .put("protocol_version", MLS_PROTOCOL)
-                .put("room", scope)
-                .put("group_id", groupId)
-                .put("target_user_code", target));
+        JSONObject pkgReply = fetchKeyPackage(transport, scope, groupId, target);
         JSONArray multi = pkgReply.optJSONArray("users");
         if (multi != null && multi.length() > 0) {
-            for (int i = 0; i < multi.length(); i++) {
-                String entry = multi.optString(i, "");
-                int sp = entry.indexOf(' ');
-                if (sp <= 0 || sp + 1 >= entry.length()) continue;
-                String leaf = entry.substring(0, sp);
-                String kpB64 = entry.substring(sp + 1);
+            for (String[] entry : accountKeyPackages(pkgReply, target)) {
+                String leaf = entry[0];
+                String kpB64 = entry[1];
                 String lowerLeaf = leaf.toLowerCase(Locale.ROOT);
                 if (lowerLeaf.equals(leafIdentity) || knownMembers.contains(lowerLeaf)) continue;
                 try {
