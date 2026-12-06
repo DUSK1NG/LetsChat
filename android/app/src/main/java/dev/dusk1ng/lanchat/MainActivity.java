@@ -45,6 +45,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
@@ -349,6 +350,10 @@ public final class MainActivity extends Activity {
     private boolean settings;
     private SessionCredentials.Credentials savedAccount;
     private boolean foreground;
+    private final AutoUpdatePrompt autoUpdatePrompt = new AutoUpdatePrompt();
+    private AlertDialog updatePromptDialog;
+    private boolean autoUpdateScheduled;
+    private final Runnable silentUpdateCheck = this::runSilentUpdateCheck;
     private int generation;
     private int reconnectDelay = 2000;
     private final Runnable reconnect = () -> {
@@ -567,6 +572,8 @@ public final class MainActivity extends Activity {
         } catch (java.security.GeneralSecurityException | IOException | JSONException error) {
             showLogin("无法读取已保存登录，请重新登录");
         }
+        autoUpdateScheduled = true;
+        main.postDelayed(silentUpdateCheck, AutoUpdatePrompt.STARTUP_DELAY_MS);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -590,6 +597,10 @@ public final class MainActivity extends Activity {
         foreground = true;
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkCallback);
         reconnect.run();
+        if (!autoUpdateScheduled && autoUpdatePrompt.shouldCheck(SystemClock.elapsedRealtime(), false)) {
+            autoUpdateScheduled = true;
+            main.postDelayed(silentUpdateCheck, AutoUpdatePrompt.STARTUP_DELAY_MS);
+        }
     }
 
     @Override protected void onStop() {
@@ -4237,6 +4248,272 @@ public final class MainActivity extends Activity {
      * Manual update check. The package is only offered for install after its minisign signature has
      * verified; both sources are checked the same way.
      */
+    private UpdateSource savedUpdateSource() {
+        try {
+            return UpdateSource.parse(preferences().getString(PREF_UPDATE_SOURCE, UpdateSource.GITHUB.id()));
+        } catch (IOException unknown) {
+            return UpdateSource.GITHUB;
+        }
+    }
+
+    private UpdateController createUpdateController() throws IOException {
+        return new UpdateController(new HttpsFetcher(), BuildConfig.UPDATER_PUBLIC_KEY,
+                UpdateManifest.releaseVersion(BuildConfig.VERSION_NAME), System.getenv("LETSCHAT_MIRROR_PREFIX"));
+    }
+
+    private void runSilentUpdateCheck() {
+        autoUpdateScheduled = false;
+        if (isDestroyed() || isFinishing()) return;
+        UpdateSource source = savedUpdateSource();
+        long nowMs = SystemClock.elapsedRealtime();
+        updateWork.execute(() -> {
+            UpdateController.Available found;
+            try {
+                found = autoUpdatePrompt.checkSilent(createUpdateController(), source, nowMs);
+            } catch (IOException ignored) {
+                return;
+            }
+            if (found == null) return;
+            main.post(() -> {
+                if (isDestroyed() || isFinishing() || !foreground) return;
+                if (updatePromptDialog != null && updatePromptDialog.isShowing()) return;
+                showUpdateAvailableDialog(found);
+            });
+        });
+    }
+
+    private void showUpdateAvailableDialog(UpdateController.Available initial) {
+        String currentVersion = BuildConfig.VERSION_NAME;
+        try {
+            currentVersion = UpdateManifest.releaseVersion(BuildConfig.VERSION_NAME);
+        } catch (IOException ignored) {
+            // Keep BuildConfig.VERSION_NAME as display fallback.
+        }
+        final String displayCurrent = currentVersion;
+        final UpdateController.Available[] currentAvailable = {initial};
+        final UpdateSource[] selectedSource = {initial.source()};
+        final File[] verifiedApk = {null};
+        final boolean[] busy = {false};
+
+        LinearLayout container = column();
+        container.setPadding(dp(20), dp(20), dp(20), dp(16));
+        container.setBackground(card(WHITE, 18));
+
+        TextView heading = title("发现新版本 v" + initial.release().version());
+        heading.setTextSize(19);
+        container.addView(heading);
+
+        TextView diff = label("当前 v" + displayCurrent + " → 最新 v" + initial.release().version(), 13, MUTED);
+        addSpaced(container, diff, 4);
+
+        ScrollView notesScroll = new ScrollView(this);
+        LinearLayout.LayoutParams notesScrollLp = new LinearLayout.LayoutParams(-1, -2);
+        notesScrollLp.topMargin = dp(12);
+        notesScroll.setLayoutParams(notesScrollLp);
+        notesScroll.setBackground(card(PAPER, 12));
+        notesScroll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView notesView = label(
+                initial.release().notes().isEmpty() ? "本次更新包含稳定性与体验优化。" : initial.release().notes(),
+                14, INK);
+        notesScroll.addView(notesView);
+        notesScroll.post(() -> {
+            int maxHeight = dp(180);
+            if (notesScroll.getHeight() > maxHeight) {
+                notesScroll.getLayoutParams().height = maxHeight;
+                notesScroll.requestLayout();
+            }
+        });
+        container.addView(notesScroll);
+
+        LinearLayout sourceRow = new LinearLayout(this);
+        Button officialBtn = button(UpdateSource.GITHUB.label(), false, null);
+        Button mirrorBtn = button(UpdateSource.MIRROR.label(), false, null);
+        sourceRow.addView(officialBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams mirrorLp = new LinearLayout.LayoutParams(0, -2, 1);
+        mirrorLp.setMarginStart(dp(8));
+        sourceRow.addView(mirrorBtn, mirrorLp);
+        addSpaced(container, sourceRow, 12);
+
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        addSpaced(container, progress, 10);
+
+        TextView statusText = label("下载完成后会通过内置公钥自动校验签名。", 12, MUTED);
+        addSpaced(container, statusText, 6);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END);
+        Button laterBtn = button("稍后提醒", false, null);
+        Button primaryBtn = button("立即更新", true, null);
+        actions.addView(laterBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams primaryLp = new LinearLayout.LayoutParams(0, -2, 1);
+        primaryLp.setMarginStart(dp(10));
+        actions.addView(primaryBtn, primaryLp);
+        addSpaced(container, actions, 14);
+
+        Runnable syncSourceButtons = () -> {
+            officialBtn.setBackground(controlBackground(selectedSource[0] == UpdateSource.GITHUB));
+            officialBtn.setTextColor(controlInk(selectedSource[0] == UpdateSource.GITHUB));
+            mirrorBtn.setBackground(controlBackground(selectedSource[0] == UpdateSource.MIRROR));
+            mirrorBtn.setTextColor(controlInk(selectedSource[0] == UpdateSource.MIRROR));
+        };
+        syncSourceButtons.run();
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(container).create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+        updatePromptDialog = dialog;
+
+        Runnable dismissForSession = () -> {
+            if (busy[0]) return;
+            autoUpdatePrompt.dismiss(currentAvailable[0].release().version());
+            dialog.dismiss();
+        };
+        dialog.setOnCancelListener(ignored -> autoUpdatePrompt.dismiss(currentAvailable[0].release().version()));
+        dialog.setOnDismissListener(ignored -> {
+            if (updatePromptDialog == dialog) updatePromptDialog = null;
+        });
+
+        laterBtn.setOnClickListener(ignored -> dismissForSession.run());
+
+        java.util.function.Consumer<UpdateSource> switchSource = next -> {
+            if (busy[0] || next == selectedSource[0]) return;
+            selectedSource[0] = next;
+            preferences().edit().putString(PREF_UPDATE_SOURCE, next.id()).apply();
+            verifiedApk[0] = null;
+            syncSourceButtons.run();
+            busy[0] = true;
+            primaryBtn.setEnabled(false);
+            laterBtn.setEnabled(false);
+            statusText.setTextColor(MUTED);
+            statusText.setText("正在切换更新源…");
+            updateWork.execute(() -> {
+                try {
+                    UpdateController.Available refreshed = createUpdateController().check(next);
+                    main.post(() -> {
+                        if (!dialog.isShowing()) return;
+                        busy[0] = false;
+                        primaryBtn.setEnabled(true);
+                        laterBtn.setEnabled(true);
+                        if (refreshed != null) {
+                            currentAvailable[0] = refreshed;
+                            heading.setText("发现新版本 v" + refreshed.release().version());
+                            diff.setText("当前 v" + displayCurrent + " → 最新 v" + refreshed.release().version());
+                            notesView.setText(refreshed.release().notes().isEmpty()
+                                    ? "本次更新包含稳定性与体验优化。" : refreshed.release().notes());
+                        }
+                        primaryBtn.setText("立即更新");
+                        statusText.setTextColor(MUTED);
+                        statusText.setText("来源：" + next.label() + " · 下载后自动校验签名。");
+                    });
+                } catch (IOException error) {
+                    main.post(() -> {
+                        if (!dialog.isShowing()) return;
+                        busy[0] = false;
+                        primaryBtn.setEnabled(true);
+                        laterBtn.setEnabled(true);
+                        statusText.setTextColor(DANGER);
+                        statusText.setText(String.valueOf(error.getMessage()));
+                    });
+                }
+            });
+        };
+        officialBtn.setOnClickListener(ignored -> switchSource.accept(UpdateSource.GITHUB));
+        mirrorBtn.setOnClickListener(ignored -> switchSource.accept(UpdateSource.MIRROR));
+
+        primaryBtn.setOnClickListener(ignored -> {
+            if (busy[0]) return;
+            if (verifiedApk[0] != null) {
+                if (!UpdateInstaller.mayInstall(MainActivity.this)) {
+                    statusText.setTextColor(MUTED);
+                    statusText.setText("请先允许本应用安装应用，返回后再点「安装更新」。");
+                    startActivity(UpdateInstaller.permissionIntent(MainActivity.this));
+                    return;
+                }
+                startActivity(UpdateInstaller.installIntent(MainActivity.this, verifiedApk[0]));
+                return;
+            }
+            UpdateController.Available target = currentAvailable[0];
+            busy[0] = true;
+            dialog.setCancelable(false);
+            primaryBtn.setEnabled(false);
+            laterBtn.setEnabled(false);
+            officialBtn.setEnabled(false);
+            mirrorBtn.setEnabled(false);
+            progress.setProgress(0);
+            progress.setVisibility(View.VISIBLE);
+            statusText.setTextColor(MUTED);
+            statusText.setText("正在下载 0%");
+            updateWork.execute(() -> {
+                try {
+                    long total = Math.max(1L, target.release().size());
+                    File downloaded = createUpdateController().download(
+                            target,
+                            UpdateInstaller.directory(MainActivity.this),
+                            received -> main.post(() -> {
+                                if (!dialog.isShowing() || !busy[0]) return;
+                                int pct = (int) Math.min(100L, (received * 100L) / total);
+                                progress.setProgress(pct);
+                                statusText.setText(received >= total ? "正在校验签名…" : "正在下载 " + pct + "%");
+                            }));
+                    main.post(() -> {
+                        if (!dialog.isShowing()) return;
+                        busy[0] = false;
+                        verifiedApk[0] = downloaded;
+                        dialog.setCancelable(true);
+                        progress.setProgress(100);
+                        primaryBtn.setEnabled(true);
+                        laterBtn.setEnabled(true);
+                        officialBtn.setEnabled(true);
+                        mirrorBtn.setEnabled(true);
+                        primaryBtn.setText("安装更新");
+                        statusText.setTextColor(ACCENT);
+                        statusText.setText("安装包已通过签名校验");
+                    });
+                } catch (IOException error) {
+                    main.post(() -> {
+                        if (!dialog.isShowing()) return;
+                        busy[0] = false;
+                        dialog.setCancelable(true);
+                        progress.setVisibility(View.GONE);
+                        primaryBtn.setEnabled(true);
+                        laterBtn.setEnabled(true);
+                        officialBtn.setEnabled(true);
+                        mirrorBtn.setEnabled(true);
+                        primaryBtn.setText("重试");
+                        statusText.setTextColor(DANGER);
+                        statusText.setText(String.valueOf(error.getMessage()));
+                    });
+                }
+            });
+        });
+
+        dialog.setOnShowListener(ignored -> {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                container.setAlpha(1f);
+                container.setScaleX(1f);
+                container.setScaleY(1f);
+                container.setTranslationY(0f);
+                return;
+            }
+            container.setAlpha(0f);
+            container.setScaleX(0.92f);
+            container.setScaleY(0.92f);
+            container.setTranslationY(dp(16));
+            container.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(360L)
+                    .setInterpolator(new OvershootInterpolator(1.1f))
+                    .start();
+        });
+        dialog.show();
+    }
+
     private final class UpdateScreen {
         private final LinearLayout body;
         private final Button official;
@@ -4386,8 +4663,7 @@ public final class MainActivity extends Activity {
         }
 
         private UpdateController controller() throws IOException {
-            return new UpdateController(new HttpsFetcher(), BuildConfig.UPDATER_PUBLIC_KEY,
-                    UpdateManifest.releaseVersion(BuildConfig.VERSION_NAME), System.getenv("LETSCHAT_MIRROR_PREFIX"));
+            return createUpdateController();
         }
     }
 
@@ -5432,6 +5708,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        main.removeCallbacks(silentUpdateCheck);
+        if (updatePromptDialog != null && updatePromptDialog.isShowing()) {
+            updatePromptDialog.dismiss();
+        }
+        updatePromptDialog = null;
         clearSession();
         updateSystemBack();
         hideTransferChip();

@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tauri = vi.hoisted(() => ({
   isTauri: vi.fn(() => false),
-  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>()
+  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
+  listen: vi.fn(async () => () => undefined)
 }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: tauri.isTauri, invoke: tauri.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
 
 import { createFakeBridge } from '../bridge/chatBridge';
 import type { BridgeState, CommandResult } from '../bridge/types';
@@ -28,6 +30,8 @@ const disconnectedState: BridgeState = {
 describe('App', () => {
   beforeEach(() => {
     localStorage.clear();
+    tauri.isTauri.mockReturnValue(false);
+    tauri.invoke.mockReset();
   });
   afterEach(cleanup);
 
@@ -628,5 +632,149 @@ describe('App', () => {
     const signOut = within(dangerZone).getByRole('button', { name: '退出登录' });
     fireEvent.click(signOut);
     expect(bridge.commands.at(-1)).toMatchObject({ type: 'session.disconnect', payload: {} });
+  });
+
+  it('silently checks updates after startup delay, pops dialog on newer version, suppresses dismissed version, and re-prompts on higher version', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      localStorage.setItem('lan-chat.settings', JSON.stringify({ updateSource: 'mirror' }));
+      tauri.isTauri.mockReturnValue(true);
+      tauri.invoke
+        .mockResolvedValueOnce({
+          version: '2.0.2',
+          notes: '- 修复群聊兼容性',
+          date: '2026-12-06T00:00:00Z',
+          size: 2 * 1048576,
+          installed: true,
+          portableUrl: 'https://example.test/LetsChat-2.0.2.zip',
+          source: 'mirror'
+        })
+        .mockResolvedValueOnce({
+          version: '2.0.2',
+          notes: '- 修复群聊兼容性',
+          date: '2026-12-06T00:00:00Z',
+          size: 2 * 1048576,
+          installed: true,
+          portableUrl: 'https://example.test/LetsChat-2.0.2.zip',
+          source: 'mirror'
+        })
+        .mockResolvedValueOnce({
+          version: '2.0.3',
+          notes: '- 新增更快的同步体验',
+          date: '2026-12-07T00:00:00Z',
+          size: 2 * 1048576,
+          installed: true,
+          portableUrl: 'https://example.test/LetsChat-2.0.3.zip',
+          source: 'mirror'
+        });
+
+      render(<App bridge={createFakeBridge(disconnectedState)} />);
+
+      // Before startup delay (2.5s), no check has been triggered yet.
+      expect(tauri.invoke).not.toHaveBeenCalledWith('check_desktop_update', expect.anything());
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_600);
+      });
+
+      expect(tauri.invoke).toHaveBeenCalledWith('check_desktop_update', { source: 'mirror' });
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.2');
+
+      // Dismiss v2.0.2 for this session.
+      fireEvent.click(screen.getByRole('button', { name: '稍后提醒' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      // After 6 hours of suspend + focus resume, same version 2.0.2 must NOT re-open the dialog.
+      vi.setSystemTime(Date.now() + 6 * 60 * 60 * 1000 + 1_000);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(tauri.invoke).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      // After another 6 hours, higher version 2.0.3 MUST re-open the dialog.
+      vi.setSystemTime(Date.now() + 6 * 60 * 60 * 1000 + 1_000);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(tauri.invoke).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays completely silent when automatic startup update check fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      tauri.isTauri.mockReturnValue(true);
+      tauri.invoke.mockRejectedValue(new Error('network timeout'));
+
+      render(<App bridge={createFakeBridge(disconnectedState)} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+
+      expect(tauri.invoke).toHaveBeenCalledWith('check_desktop_update', { source: 'github' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText(/network timeout/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-opens the update dialog on manual check in Settings About even after dismissing the same version', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      const release = {
+        version: '2.0.2',
+        notes: '- 优化更新弹窗',
+        date: '2026-12-06T00:00:00Z',
+        size: 3 * 1048576,
+        installed: true,
+        portableUrl: 'https://example.test/LetsChat-2.0.2.zip',
+        source: 'github'
+      };
+      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      tauri.isTauri.mockReturnValue(true);
+      tauri.invoke.mockResolvedValue(release);
+
+      render(<App bridge={createFakeBridge({
+        ...disconnectedState,
+        connection: { phase: 'connected', statusText: '已连接', retryable: false },
+        navigation: { page: 'workspace', activeConversation: { kind: 'room', id: 'lobby', title: 'lobby' } }
+      })} />);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_600);
+      });
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.2');
+
+      fireEvent.click(screen.getByRole('button', { name: '稍后提醒' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: '设置' }));
+      fireEvent.click(screen.getByRole('button', { name: '关于' }));
+      fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.2');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
