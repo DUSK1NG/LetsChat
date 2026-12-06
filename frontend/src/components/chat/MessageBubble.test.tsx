@@ -160,12 +160,16 @@ describe('MessageBubble', () => {
     expect(screen.getByLabelText('投递状态：failed')).toHaveTextContent('发送失败');
   });
 
-  it('retries a failed message from its status mark', () => {
+  it('retries a failed message from its status mark without claiming completion before delivery', async () => {
     const bridge = createFakeBridge(state);
     render(<MessageBubble message={{ ...message, deliveryState: 'failed' }} bridge={bridge} />);
 
     fireEvent.click(screen.getByRole('button', { name: '重试发送' }));
     expect(bridge.commands).toContainEqual(expect.objectContaining({ type: 'message.retry', payload: { messageId: 'm-1' } }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText('重新发送完成。')).not.toBeInTheDocument();
   });
 
   it('marks consecutive grouped messages, hides the author line and puts the tail on the last one', () => {
