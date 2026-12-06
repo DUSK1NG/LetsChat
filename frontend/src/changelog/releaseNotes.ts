@@ -10,16 +10,26 @@ export type ReleaseNotes = {
 };
 
 export const currentRelease: ReleaseNotes = {
-  version: '2.0.3',
+  version: '2.0.4',
   date: '2026-12-06',
-  headline: 'LetsChat v2.0.3',
-  summary: '修复设备系统时钟轻微偏差导致登录时 MLS 密钥包被拒并弹出「在线命令处理失败」的问题。',
+  headline: 'LetsChat v2.0.4',
+  summary: '多设备 MLS 同步修复、聊天顶栏与无气泡类型文件卡片重构、全平台输入框光标修复与自动更新体验增强。',
   sections: [
+    {
+      kind: 'new',
+      title: '新增与优化',
+      items: [
+        { title: '聊天顶栏与个性签名', detail: '用户名与 #编号同行基线对齐展示，第二行单行显示个性签名（未设置时垂直居中），设置页支持编辑签名并去掉冗余加密提示小字。' },
+        { title: '无气泡独立类型文件卡片', detail: '桌面端与 Android 端文件消息移除外层聊天气泡，按 PPT/Word/Excel/PDF/压缩包/音视频/图片/代码/安装包等展示专属折角图标与状态，Android 支持本地缓存直接打开。' },
+        { title: '自动更新与 Android 设置分组重构', detail: '双端支持启动静默检查、官方/镜像源自动兜底切换与校验后自动拉起安装；Android 设置页重构为六大清晰分类，并移除桌面端自动弹保存文件窗口行为。' }
+      ]
+    },
     {
       kind: 'fixed',
       title: '修复',
       items: [
-        { title: '兼容客户端与服务端轻微时钟偏差', detail: '服务端校验 MLS 密钥包时允许 5 分钟以内的时钟偏移，并对过期、偏移超限或异常密钥包返回明确提示；桌面端与 Android 端生成密钥包及建群时同步回拨起始时间 5 分钟，避免登录即报「在线命令处理失败」。' }
+        { title: '多设备 MLS 同步与滞后 Welcome 追齐', detail: '服务端统一设备成员 ID 校验、解除离线设备 Welcome 阻塞并清理历史未提交提案，客户端收到旧 epoch Welcome 可按序追齐到最新状态。' },
+        { title: '全平台输入框光标与弹窗焦点修复', detail: '桌面端与 Android 端表单、密码框、搜索框及弹窗输入框统一使用精准原生光标与防错位布局，消除占位符压字与光标消失问题。' }
       ]
     }
   ]
