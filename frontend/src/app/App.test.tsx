@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: tauri.listen }));
 
 import { createFakeBridge } from '../bridge/chatBridge';
 import type { BridgeState, CommandResult } from '../bridge/types';
+import { currentRelease } from '../changelog/releaseNotes';
 import { App } from './App';
 
 const disconnectedState: BridgeState = {
@@ -637,7 +638,7 @@ describe('App', () => {
   it('silently checks updates after startup delay, pops dialog on newer version, suppresses dismissed version, and re-prompts on higher version', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     try {
-      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      localStorage.setItem('lan-chat.releaseSeen', currentRelease.version);
       localStorage.setItem('lan-chat.settings', JSON.stringify({ updateSource: 'mirror' }));
       tauri.isTauri.mockReturnValue(true);
       tauri.invoke
@@ -715,7 +716,7 @@ describe('App', () => {
   it('stays completely silent when automatic startup update check fails', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     try {
-      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      localStorage.setItem('lan-chat.releaseSeen', currentRelease.version);
       tauri.isTauri.mockReturnValue(true);
       tauri.invoke.mockRejectedValue(new Error('network timeout'));
 
@@ -744,7 +745,7 @@ describe('App', () => {
         portableUrl: 'https://example.test/LetsChat-2.0.2.zip',
         source: 'github'
       };
-      localStorage.setItem('lan-chat.releaseSeen', '2.0.1');
+      localStorage.setItem('lan-chat.releaseSeen', currentRelease.version);
       tauri.isTauri.mockReturnValue(true);
       tauri.invoke.mockResolvedValue(release);
 
