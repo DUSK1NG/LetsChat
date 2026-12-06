@@ -52,11 +52,14 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
     )
   );
   const showDmPresence = conversation?.kind === 'dm' && !onlineEdition && !isSelfDevice;
+  const dmBio = conversation?.kind === 'dm' ? (conversation.bio ?? dmSummary?.bio ?? '').trim() : '';
   const subtitle = isRoom
     ? `${state.members.length} 名成员，${online} 人在线`
     : group ? `${group.memberCount} 名成员`
     : isSelfDevice ? '我的设备 · 跨设备互传'
-    : onlineEdition && conversation?.kind === 'dm' ? `#${conversation.userCode}` : peer?.online ? '在线' : '离线';
+    : showDmPresence ? (peer?.online ? '在线' : '离线')
+    : dmBio;
+  const hasSecondLine = Boolean(subtitle || activeRoom?.private || isAiConversation);
   const approvals = state.connectionApprovals?.length ?? 0;
   const searchId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -88,35 +91,37 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
           className="chat-header-conversation press flex min-w-0 flex-1 cursor-pointer items-center gap-3 overflow-hidden rounded-md px-2 py-1 text-left hover:bg-hover">
           <Avatar name={conversation.title} seed={conversation.kind === 'dm' ? conversation.userCode : conversation.id} size={40}
             online={conversation.kind === 'dm' && !onlineEdition ? peer?.online === true : undefined} />
-          <span className="flex min-w-0 flex-col">
-            <h1 aria-label={isRoom ? `# ${conversation.title}` : undefined} className="truncate text-name font-semibold text-ink">{conversation.title}</h1>
-            <span className="flex min-w-0 items-center gap-2 text-small text-ink-2">
-              {showDmPresence ? (
-                <span data-status-badge={peer?.online ? 'online' : 'offline'} className="inline-flex shrink-0 items-center gap-1">
-                  {peer?.online
-                    ? <CheckCircle2 size={12} aria-hidden="true" className="text-online" />
-                    : <CircleOff size={12} aria-hidden="true" className="text-ink-3" />}
-                  <span>{subtitle}</span>
-                </span>
-              ) : (
-                <span className="num truncate">{subtitle}</span>
-              )}
-              {activeRoom?.private && (
-                <span className="inline-flex shrink-0 items-center gap-1 text-warning" title="该频道为私密频道">
-                  <Lock size={12} aria-hidden="true" data-icon="private-lock" />私密频道
-                </span>
-              )}
-              {conversation.mls && (
-                <span className="inline-flex shrink-0 items-center gap-1 text-ink-2" title="该会话通过 MLS 端到端加密">
-                  <Lock size={12} aria-hidden="true" data-icon="e2ee" />端到端加密
-                </span>
-              )}
-              {isAiConversation && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-hover px-1.5 py-0.5 text-small text-ink-2" title="AI 对话内容由模型服务处理，不启用端到端加密">
-                  <Bot size={12} aria-hidden="true" data-icon="ai-bot" />AI 对话 · 非加密
-                </span>
+          <span className="flex min-w-0 flex-col justify-center">
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <h1 aria-label={isRoom ? `# ${conversation.title}` : undefined} className="truncate text-name font-semibold text-ink">{conversation.title}</h1>
+              {conversation.kind === 'dm' && (
+                <span className="num shrink-0 text-small font-normal text-ink-3">#{conversation.userCode}</span>
               )}
             </span>
+            {hasSecondLine && (
+              <span className="flex min-w-0 items-center gap-2 text-small text-ink-2">
+                {showDmPresence ? (
+                  <span data-status-badge={peer?.online ? 'online' : 'offline'} className="inline-flex shrink-0 items-center gap-1">
+                    {peer?.online
+                      ? <CheckCircle2 size={12} aria-hidden="true" className="text-online" />
+                      : <CircleOff size={12} aria-hidden="true" className="text-ink-3" />}
+                    <span>{subtitle}</span>
+                  </span>
+                ) : subtitle ? (
+                  <span className="num truncate" title={subtitle}>{subtitle}</span>
+                ) : null}
+                {activeRoom?.private && (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-warning" title="该频道为私密频道">
+                    <Lock size={12} aria-hidden="true" data-icon="private-lock" />私密频道
+                  </span>
+                )}
+                {isAiConversation && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-hover px-1.5 py-0.5 text-small text-ink-2" title="AI 对话内容由模型服务处理，不启用端到端加密">
+                    <Bot size={12} aria-hidden="true" data-icon="ai-bot" />AI 对话 · 非加密
+                  </span>
+                )}
+              </span>
+            )}
           </span>
         </button>
       )}

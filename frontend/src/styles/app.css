@@ -307,6 +307,11 @@ body:has(.chat-workspace) .menu-surface[data-state='open'] {
   scrollbar-gutter: stable both-edges;
 }
 
+input,
+textarea {
+  caret-color: var(--ink);
+}
+
 .input-motion-overlay {
   position: fixed;
   z-index: 100;

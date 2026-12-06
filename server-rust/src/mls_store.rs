@@ -9,7 +9,6 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store::{Rejected, Store, now, user_code};
 
 pub(crate) const MEMBER_REQUIRED: Rejected = Rejected("MLS group member authorization required");
-pub(crate) const PENDING: Rejected = Rejected("MLS group has pending welcome");
 pub(crate) const EPOCH_ROLLBACK: Rejected = Rejected("MLS group epoch rollback");
 pub(crate) const PROPOSAL_MISSING: Rejected =
     Rejected("MLS group commit requires an accepted proposal");
@@ -304,12 +303,10 @@ fn open_group(db: &Connection, id: &str, scope: &str, conflict: Rejected) -> Res
     Ok(-1)
 }
 
-fn pending(db: &Connection, id: &str) -> Result<bool> {
+fn has_pending_welcome(db: &Connection, group_id: &str, target: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM mls_group_welcomes w
-         JOIN mls_group_proposals p ON p.group_id=w.group_id AND p.epoch=w.epoch AND p.proposal_id=w.proposal_id
-         WHERE w.group_id=? AND w.accepted=0 AND p.action='add')",
-        [id],
+        "SELECT EXISTS(SELECT 1 FROM mls_group_welcomes WHERE group_id=? AND target_code=? AND accepted=0)",
+        params![group_id, target],
         |row| row.get(0),
     )?)
 }
@@ -513,10 +510,12 @@ impl Control<'_> {
             .into());
         }
         ensure!(self.epoch >= current, EPOCH_ROLLBACK);
-        ensure!(!pending(&tx, &cmd.group_id)?, PENDING);
         let target_active = active_members.iter().any(|member| member == target);
         match action {
-            "add" => ensure!(!target_active, PROPOSAL_CONFLICT),
+            "add" => ensure!(
+                !target_active && !has_pending_welcome(&tx, &cmd.group_id, target)?,
+                PROPOSAL_CONFLICT
+            ),
             "remove" => ensure!(target_active, MEMBER_REQUIRED),
             "update" => ensure!(target == author && target_active, MEMBER_REQUIRED),
             _ => ensure!(false, Rejected("Invalid MLS group proposal")),
@@ -583,7 +582,6 @@ impl Control<'_> {
             }
             return Err(COMMIT_CONFLICT.into());
         }
-        ensure!(!pending(&tx, &cmd.group_id)?, PENDING);
         if self.epoch < current || (strict && current >= 0 && current.checked_add(1) != Some(self.epoch))
         {
             if is_persistent_group(&cmd.group_id) {
@@ -606,7 +604,7 @@ impl Control<'_> {
             .ok_or(PROPOSAL_MISSING)?;
         let snapshot_members: Vec<String> = serde_json::from_str(&snapshot)?;
         ensure!(
-            !strict || snapshot_members.iter().all(|member| user_code(member).is_ok()),
+            !strict || snapshot_members.iter().all(|member| mls_member_id(member).is_ok()),
             PROPOSAL_CONFLICT
         );
         reserve(&tx, &cmd.group_id, self.scope, cmd.commit.len())?;
@@ -618,12 +616,36 @@ impl Control<'_> {
             "UPDATE mls_groups SET current_epoch=?,room=? WHERE group_id=?",
             params![self.epoch, self.scope, cmd.group_id],
         )?;
+        if strict && action == "add" && !target.is_empty() {
+            // Mark the committed leaf active immediately (without clobbering joined_epoch=0 if re-added)
+            // so duplicate Add proposals are rejected and sync replays epochs even before Welcome ACK.
+            tx.execute(
+                "INSERT INTO mls_group_members (group_id,user_code,active,joined_epoch,removed_epoch) VALUES (?,?,1,?,NULL)
+                 ON CONFLICT(group_id,user_code) DO UPDATE SET active=1,removed_epoch=NULL",
+                params![cmd.group_id, target, self.epoch],
+            )?;
+        }
         if strict && action == "remove" {
             tx.execute(
                 "UPDATE mls_group_members SET active=0,removed_epoch=? WHERE group_id=? AND user_code=? AND active=1",
                 params![self.epoch, cmd.group_id, target],
             )?;
+            tx.execute(
+                "DELETE FROM mls_group_welcomes WHERE group_id=? AND target_code=? AND accepted=0",
+                params![cmd.group_id, target],
+            )?;
         }
+        tx.execute(
+            "DELETE FROM mls_group_proposals
+             WHERE group_id=?1 AND epoch<=?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM mls_group_epochs e
+                   WHERE e.group_id=mls_group_proposals.group_id
+                     AND e.epoch=mls_group_proposals.epoch
+                     AND e.proposal_id=mls_group_proposals.proposal_id
+               )",
+            params![cmd.group_id, self.epoch],
+        )?;
         tx.commit()?;
         Ok(Some(snapshot_members))
     }
@@ -641,7 +663,7 @@ impl Control<'_> {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = open_group(&tx, &cmd.group_id, self.scope, WELCOME_CONFLICT)?;
-        ensure!(current == self.epoch, WELCOME_CONFLICT);
+        ensure!(current >= self.epoch, WELCOME_CONFLICT);
         ensure!(
             members(&tx, &cmd.group_id)?
                 .iter()
@@ -720,8 +742,11 @@ impl Control<'_> {
         if accepted {
             return Ok(false);
         }
+        let Some((stored_scope, current)) = group(&tx, &cmd.group_id)? else {
+            return Err(WELCOME_CONFLICT.into());
+        };
         ensure!(
-            group(&tx, &cmd.group_id)? == Some((self.scope.into(), self.epoch)),
+            (stored_scope == self.scope || stored_scope.is_empty()) && current >= self.epoch,
             WELCOME_CONFLICT
         );
         tx.execute(
@@ -764,7 +789,8 @@ pub(crate) fn sync_group(
         .query_row(
             "SELECT epoch,proposal_id,welcome,welcome_digest
              FROM mls_group_welcomes
-             WHERE group_id=? AND target_code=? AND accepted=0 AND epoch=?",
+             WHERE group_id=? AND target_code=? AND accepted=0 AND epoch<=?
+             ORDER BY epoch DESC LIMIT 1",
             params![group_id, requester, current],
             |row| {
                 let epoch: i64 = row.get(0)?;
@@ -785,8 +811,14 @@ pub(crate) fn sync_group(
 
     let mut epochs = Vec::new();
     let is_active = active_members.iter().any(|m| m == requester);
-    if is_active {
-        let from_i64 = i64::try_from(from_epoch).unwrap_or(i64::MAX);
+    let replay_after = if let Some(ref welcome) = pending_welcome {
+        Some(i64::try_from(welcome.epoch).unwrap_or(i64::MAX))
+    } else if is_active {
+        Some(i64::try_from(from_epoch).unwrap_or(i64::MAX))
+    } else {
+        None
+    };
+    if let Some(from_i64) = replay_after {
         let mut stmt = store.0.prepare(
             "SELECT e.epoch, e.proposal_id, e.commit_data,
                     COALESCE(p.proposal_data, ''), COALESCE(p.action, ''), COALESCE(p.target_code, '')
@@ -882,26 +914,33 @@ pub(crate) fn rejoin_or_reset(
 pub(crate) fn pending_welcomes(store: &Store, target_account: &str) -> Result<Vec<Message>> {
     let prefix = format!("{target_account}#%");
     let mut statement = store.0.prepare(
-        "SELECT w.group_id,g.room,w.epoch,w.target_code,w.proposal_id,w.welcome,w.welcome_digest,g.current_epoch
-         FROM mls_group_welcomes w LEFT JOIN mls_groups g ON g.group_id=w.group_id
-         WHERE (w.target_code=?1 OR w.target_code LIKE ?2) AND w.accepted=0 ORDER BY w.group_id,w.epoch",
+        "SELECT w.group_id,COALESCE(g.room,''),w.epoch,w.target_code,w.proposal_id,w.welcome,w.welcome_digest,g.current_epoch
+         FROM mls_group_welcomes w
+         LEFT JOIN mls_groups g ON g.group_id=w.group_id
+         LEFT JOIN mls_group_members m ON m.group_id=w.group_id AND m.user_code=w.target_code
+         WHERE (w.target_code=?1 OR w.target_code LIKE ?2)
+           AND w.accepted=0
+           AND g.current_epoch IS NOT NULL
+           AND w.epoch<=g.current_epoch
+           AND COALESCE(m.active, 1)=1
+         ORDER BY w.group_id,w.target_code,w.epoch DESC",
     )?;
     let mut rows = statement.query(params![target_account, prefix])?;
     let mut messages = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     while let Some(row) = rows.next()? {
         let group_id: String = row.get(0)?;
         let epoch: i64 = row.get(2)?;
-        let current: Option<i64> = row.get(7)?;
-        ensure!(
-            current == Some(epoch),
-            "MLS pending welcome is stale: group={group_id}"
-        );
+        let target_code: String = row.get(3)?;
+        if !seen.insert((group_id.clone(), target_code.clone())) {
+            continue;
+        }
         messages.push(Message {
             kind: "mls.group.welcome".into(),
             group_id,
             epoch: epoch as u64,
             room: row.get(1)?,
-            target_user_code: row.get(3)?,
+            target_user_code: target_code,
             proposal_id: row.get(4)?,
             welcome: row.get(5)?,
             welcome_digest: row.get(6)?,
@@ -909,6 +948,27 @@ pub(crate) fn pending_welcomes(store: &Store, target_account: &str) -> Result<Ve
         });
     }
     Ok(messages)
+}
+
+pub(crate) fn cleanup_orphan_proposals(store: &Store) -> Result<usize> {
+    let deleted = store.0.execute(
+        "DELETE FROM mls_group_proposals
+         WHERE NOT EXISTS (
+             SELECT 1 FROM mls_group_epochs e
+             WHERE e.group_id=mls_group_proposals.group_id
+               AND e.epoch=mls_group_proposals.epoch
+               AND e.proposal_id=mls_group_proposals.proposal_id
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM mls_group_welcomes w
+             WHERE w.group_id=mls_group_proposals.group_id
+               AND w.epoch=mls_group_proposals.epoch
+               AND w.proposal_id=mls_group_proposals.proposal_id
+               AND w.accepted=0
+         )",
+        [],
+    )?;
+    Ok(deleted)
 }
 
 #[cfg(test)]

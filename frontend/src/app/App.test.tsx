@@ -778,4 +778,65 @@ describe('App', () => {
       vi.useRealTimers();
     }
   });
+
+  it('silently falls back to the alternate update source on startup and retries once back online', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    try {
+      const mirrorRelease = {
+        version: '2.0.4',
+        notes: '- 镜像源回退恢复',
+        date: '2026-12-06T00:00:00Z',
+        size: 3 * 1048576,
+        installed: true,
+        portableUrl: 'https://mirror.example.test/LetsChat-Windows-x64.zip',
+        source: 'mirror'
+      };
+      localStorage.setItem('lan-chat.releaseSeen', currentRelease.version);
+      tauri.isTauri.mockReturnValue(true);
+      tauri.invoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'check_desktop_update') {
+          const src = (args as { source?: string } | undefined)?.source;
+          if (src === 'github') throw new Error('github timeout');
+          return mirrorRelease;
+        }
+        return null;
+      });
+
+      const { unmount } = render(<App bridge={createFakeBridge(disconnectedState)} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_600);
+      });
+
+      expect(tauri.invoke).toHaveBeenCalledWith('check_desktop_update', { source: 'github' });
+      expect(tauri.invoke).toHaveBeenCalledWith('check_desktop_update', { source: 'mirror' });
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.4');
+      unmount();
+
+      // Offline on startup (both fail) -> silently retries on window 'online'.
+      tauri.invoke.mockReset();
+      let calls = 0;
+      tauri.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === 'check_desktop_update') {
+          calls += 1;
+          if (calls <= 2) throw new Error('offline');
+          return mirrorRelease;
+        }
+        return null;
+      });
+      render(<App bridge={createFakeBridge(disconnectedState)} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_600);
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('dialog')).toHaveTextContent('发现新版本 v2.0.4');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

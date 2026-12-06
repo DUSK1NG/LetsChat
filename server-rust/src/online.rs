@@ -436,11 +436,12 @@ impl Online {
                     id,
                     Message {
                         kind: request.kind.clone(),
-                        username: user.username,
-                        user_code: user.user_code,
+                        username: user.username.clone(),
+                        user_code: user.user_code.clone(),
                         is_bot: user.is_bot,
-                        bot_id: user.bot_id,
-                        bot_type: user.bot_type,
+                        bot_id: user.bot_id.clone(),
+                        bot_type: user.bot_type.clone(),
+                        user_details: vec![user],
                         command_id: request.command_id.clone(),
                         ..Message::default()
                     },
@@ -2233,6 +2234,159 @@ mod tests {
             },
         );
         assert_eq!(alice_rx.try_recv()?.kind, "error");
+
+        drop(online);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn online_profile_bio_propagates_to_dm_friends_and_group_members() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("lan-chat-bio-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir)?;
+        let db = dir.join("chat.db");
+        let store = Store::open(&db)?;
+        let alice = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "alice".into(),
+                user_code: "ALICE1".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let bobby = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "bobby".into(),
+                user_code: "BOBBY1".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        store.0.execute(
+            "INSERT INTO online_friendships(first_code,second_code,requested_by,accepted) VALUES ('alice1','bobby1','alice1',1)",
+            [],
+        )?;
+        let mut online = Online::new(store, None, None);
+        let (a_id, mut a_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        let (b_id, mut b_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(a_id, alice.clone(), a_rx.0, true, true)?;
+        online.register(b_id, bobby.clone(), b_rx.0, true, true)?;
+        while a_rx.1.try_recv().is_ok() {}
+        while b_rx.1.try_recv().is_ok() {}
+
+        // Bobby updates his bio via profile_save.
+        online.command(
+            b_id,
+            Message {
+                kind: "profile_save".into(),
+                command_id: "ps-1".into(),
+                profile: Some(lan_chat_protocol::OnlineProfile {
+                    user_code: "BOBBY1".into(),
+                    display_name: "Bobby".into(),
+                    bio: "正在写 Rust 和 Android".into(),
+                    ..lan_chat_protocol::OnlineProfile::default()
+                }),
+                ..Message::default()
+            },
+        );
+        let saved = b_rx.1.try_recv()?;
+        assert_eq!(saved.kind, "profile_save");
+        assert_eq!(saved.profile.unwrap().bio, "正在写 Rust 和 Android");
+
+        // Alice looks up Bobby via dm_lookup -> OnlineUser.bio is populated.
+        online.command(
+            a_id,
+            Message {
+                kind: "dm_lookup".into(),
+                command_id: "dl-1".into(),
+                target_user_code: "BOBBY1".into(),
+                ..Message::default()
+            },
+        );
+        let lookup = a_rx.1.try_recv()?;
+        assert_eq!(lookup.user_details[0].bio, "正在写 Rust 和 Android");
+
+        // Send a DM so Bobby appears in Alice's dm_contacts -> OnlineUser.bio is populated.
+        online.command(
+            a_id,
+            Message {
+                kind: "private_chat".into(),
+                message_id: "dm-bio-1".into(),
+                target_user_code: "BOBBY1".into(),
+                content: "hi".into(),
+                ..Message::default()
+            },
+        );
+        while a_rx.1.try_recv().is_ok() {}
+        online.command(
+            a_id,
+            Message {
+                kind: "dm_contacts".into(),
+                command_id: "dc-1".into(),
+                ..Message::default()
+            },
+        );
+        let contacts = a_rx.1.try_recv()?;
+        assert_eq!(
+            contacts.user_details.iter().find(|u| u.user_code == "BOBBY1").unwrap().bio,
+            "正在写 Rust 和 Android"
+        );
+
+        // friend_list includes bio.
+        online.command(
+            a_id,
+            Message {
+                kind: "friend_list".into(),
+                command_id: "fl-1".into(),
+                ..Message::default()
+            },
+        );
+        let friends = a_rx.1.try_recv()?;
+        assert_eq!(friends.profiles[0].bio, "正在写 Rust 和 Android");
+
+        // group_create + group_detail includes bio on member profiles.
+        online.command(
+            a_id,
+            Message {
+                kind: "group_create".into(),
+                command_id: "gc-bio".into(),
+                room: "签名群".into(),
+                users: vec!["BOBBY1".into()],
+                ..Message::default()
+            },
+        );
+        let gid = loop {
+            let mut reply = a_rx.1.try_recv()?;
+            if reply.kind == "group_create" {
+                break reply.groups.remove(0).id;
+            }
+        };
+        while a_rx.1.try_recv().is_ok() {}
+        online.command(
+            a_id,
+            Message {
+                kind: "group_detail".into(),
+                command_id: "gd-bio".into(),
+                group_id: gid,
+                ..Message::default()
+            },
+        );
+        let detail = loop {
+            let reply = a_rx.1.try_recv()?;
+            if reply.kind == "group_detail" {
+                break reply;
+            }
+        };
+        let bobby_prof = detail
+            .profiles
+            .iter()
+            .find(|p| p.user_code == "BOBBY1")
+            .expect("bobby in group_detail");
+        assert_eq!(bobby_prof.bio, "正在写 Rust 和 Android");
 
         drop(online);
         fs::remove_dir_all(dir)?;

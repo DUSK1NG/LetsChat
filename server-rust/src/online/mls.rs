@@ -824,4 +824,573 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn multi_device_commit_accepts_device_scoped_member_snapshot() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("online-mls-dev-snap-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("chat.db");
+        let store = Store::open(&db)?;
+        let alice = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "alice".into(),
+                user_code: "A001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let bob = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "bob".into(),
+                user_code: "B001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let mut online = Online::new(store, None, None);
+        let (a_id, mut a_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        let (b_id, _b_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(a_id, alice.clone(), a_rx.0, true, true)?;
+        online.register(b_id, bob.clone(), _b_rx.0, true, true)?;
+
+        let dm_gid = "lan-chat-dm/a001:b001";
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.create".into(),
+                command_id: "mc-dev".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                ..Message::default()
+            },
+        )?;
+        while a_rx.1.try_recv().is_ok() {}
+
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp-dev".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p-dev-1".into(),
+                action: "add".into(),
+                target_user_code: "b001#and-22222222".into(),
+                proposal: "AAAA".into(),
+                ..Message::default()
+            },
+        )?;
+        while a_rx.1.try_recv().is_ok() {}
+
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mcom-dev".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p-dev-1".into(),
+                commit: "BBBB".into(),
+                ..Message::default()
+            },
+        )?;
+        let commit_reply = a_rx.1.try_recv()?;
+        assert_eq!(commit_reply.content, "stored");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_welcome_does_not_block_subsequent_add_and_prevents_duplicate_add_and_fork()
+    -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("online-mls-pending-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("chat.db");
+        let store = Store::open(&db)?;
+        let alice = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "alice".into(),
+                user_code: "A001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let bob = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "bob".into(),
+                user_code: "B001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let mut online = Online::new(store, None, None);
+        let (a_id, mut a_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        let (b_id, _b_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(a_id, alice.clone(), a_rx.0, true, true)?;
+        online.register(b_id, bob.clone(), _b_rx.0, true, true)?;
+
+        let dm_gid = "lan-chat-dm/a001:b001";
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.create".into(),
+                command_id: "mc".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                ..Message::default()
+            },
+        )?;
+        // Epoch 1: Alice adds offline b001#and-1111 and stores Welcome (un-ACKed).
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                action: "add".into(),
+                target_user_code: "b001#and-1111".into(),
+                proposal: "AAAA".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mc1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                commit: "BBBB".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.welcome".into(),
+                command_id: "mw1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                target_user_code: "b001#and-1111".into(),
+                welcome: "CCCC".into(),
+                welcome_digest: crate::mls_store::hash("CCCC"),
+                ..Message::default()
+            },
+        )?;
+        while a_rx.1.try_recv().is_ok() {}
+
+        // While b001#and-1111 has not ACKed Welcome, re-proposing Add for b001#and-1111 must fail with PROPOSAL_CONFLICT.
+        let dup_err = online
+            .mls(
+                a_id,
+                &alice,
+                &Message {
+                    kind: "mls.group.proposal".into(),
+                    command_id: "mp2-dup".into(),
+                    user_code: "a001#pc-11111111".into(),
+                    group_id: dm_gid.into(),
+                    epoch: 2,
+                    proposal_id: "p2-dup".into(),
+                    action: "add".into(),
+                    target_user_code: "b001#and-1111".into(),
+                    proposal: "DDDD".into(),
+                    ..Message::default()
+                },
+            )
+            .expect_err("duplicate add for pending-welcome leaf must fail");
+        assert!(
+            format!("{dup_err:#}").contains(crate::mls_store::PROPOSAL_CONFLICT.0),
+            "expected PROPOSAL_CONFLICT, got: {dup_err:#}"
+        );
+
+        // Proposing & committing Add for b001#pc-2222 at epoch 2 MUST succeed (no PENDING deadlock).
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp2".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 2,
+                proposal_id: "p2".into(),
+                action: "add".into(),
+                target_user_code: "b001#pc-2222".into(),
+                proposal: "EEEE".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mc2".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 2,
+                proposal_id: "p2".into(),
+                commit: "FFFF".into(),
+                ..Message::default()
+            },
+        )?;
+
+        // Concurrent stale commit at epoch 2 must return StaleEpoch(2) (no fork).
+        let fork_err = online
+            .mls(
+                a_id,
+                &alice,
+                &Message {
+                    kind: "mls.group.commit".into(),
+                    command_id: "mc2-fork".into(),
+                    user_code: "a001#pc-11111111".into(),
+                    group_id: dm_gid.into(),
+                    epoch: 2,
+                    proposal_id: "p2-other".into(),
+                    commit: "GGGG".into(),
+                    ..Message::default()
+                },
+            )
+            .expect_err("concurrent epoch 2 commit must be rejected");
+        let stale = fork_err
+            .downcast_ref::<StaleEpoch>()
+            .expect("must downcast to StaleEpoch");
+        assert_eq!(stale.current, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn lagging_welcome_accept_and_sync_catchup_from_welcome_epoch_to_latest() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("online-mls-lagging-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("chat.db");
+        let store = Store::open(&db)?;
+        let alice = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "alice".into(),
+                user_code: "A001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let bob = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "bob".into(),
+                user_code: "B001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let mut online = Online::new(store, None, None);
+        let (a_id, mut a_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        let (b_id, mut b_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(a_id, alice.clone(), a_rx.0, true, true)?;
+        online.register(b_id, bob.clone(), b_rx.0, true, true)?;
+
+        let dm_gid = "lan-chat-dm/a001:b001";
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.create".into(),
+                command_id: "mc".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                ..Message::default()
+            },
+        )?;
+        // Epoch 1: add b001#and-1111, commit, store Welcome.
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                action: "add".into(),
+                target_user_code: "b001#and-1111".into(),
+                proposal: "AAAA".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mc1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                commit: "BBBB".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.welcome".into(),
+                command_id: "mw1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                target_user_code: "b001#and-1111".into(),
+                welcome: "CCCC".into(),
+                welcome_digest: crate::mls_store::hash("CCCC"),
+                ..Message::default()
+            },
+        )?;
+        // Epoch 2: advance group to epoch 2 while b001#and-1111 still hasn't ACKed epoch 1 Welcome.
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp2".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 2,
+                proposal_id: "p2".into(),
+                action: "add".into(),
+                target_user_code: "b001#pc-2222".into(),
+                proposal: "EEEE".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mc2".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 2,
+                proposal_id: "p2".into(),
+                commit: "FFFF".into(),
+                ..Message::default()
+            },
+        )?;
+        while a_rx.1.try_recv().is_ok() {}
+        while b_rx.1.try_recv().is_ok() {}
+
+        // pending_welcomes on login must NOT fail with "MLS pending welcome is stale".
+        let backlog = crate::mls_store::pending_welcomes(&online.store, "b001")?;
+        assert_eq!(backlog.len(), 1);
+        assert_eq!(backlog[0].epoch, 1);
+        assert_eq!(backlog[0].target_user_code, "b001#and-1111");
+
+        // sync_group for b001#and-1111 must return epoch-1 Welcome AND epoch-2 proposal+commit.
+        online.mls(
+            b_id,
+            &bob,
+            &Message {
+                kind: "mls.group.sync".into(),
+                command_id: "msync-lag".into(),
+                user_code: "b001#and-1111".into(),
+                group_id: dm_gid.into(),
+                epoch: 0,
+                ..Message::default()
+            },
+        )?;
+        let mut sync_frames = Vec::new();
+        while let Ok(msg) = b_rx.1.try_recv() {
+            sync_frames.push(msg);
+        }
+        assert!(
+            sync_frames
+                .iter()
+                .any(|m| m.kind == "mls.group.welcome" && m.epoch == 1),
+            "sync must deliver lagging epoch-1 welcome (got {} frames)",
+            sync_frames.len()
+        );
+        assert!(
+            sync_frames
+                .iter()
+                .any(|m| m.kind == "mls.group.commit" && m.epoch == 2 && m.commit == "FFFF"),
+            "sync must deliver epoch-2 commit to catch up (got {} frames)",
+            sync_frames.len()
+        );
+
+        // Accepting epoch-1 Welcome while group is at epoch 2 must succeed.
+        online.mls(
+            b_id,
+            &bob,
+            &Message {
+                kind: "mls.group.welcome.accept".into(),
+                command_id: "macc-lag".into(),
+                user_code: "b001#and-1111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "p1".into(),
+                target_user_code: "b001#and-1111".into(),
+                welcome_digest: crate::mls_store::hash("CCCC"),
+                ..Message::default()
+            },
+        )?;
+        let acc_reply = b_rx.1.try_recv()?;
+        assert_eq!(acc_reply.content, "activated");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_uncommitted_proposals_are_cleaned_on_commit_and_hygiene() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("online-mls-orphan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let db = dir.join("chat.db");
+        let store = Store::open(&db)?;
+        let alice = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "alice".into(),
+                user_code: "A001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let bob = Store::authenticate(
+            &db,
+            Message {
+                kind: "account_register".into(),
+                username: "bob".into(),
+                user_code: "B001".into(),
+                account_password: "password123".into(),
+                ..Message::default()
+            },
+        )?;
+        let mut online = Online::new(store, None, None);
+        let (a_id, _a_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(a_id, alice.clone(), _a_rx.0, true, true)?;
+        let (b_id, _b_rx) = (Uuid::new_v4(), mpsc::channel(32));
+        online.register(b_id, bob.clone(), _b_rx.0, true, true)?;
+
+        let dm_gid = "lan-chat-dm/a001:b001";
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.create".into(),
+                command_id: "mc".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                ..Message::default()
+            },
+        )?;
+        // Seed two uncommitted orphan proposals at epoch 1 (simulating historical failed commits).
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp-orphan-1".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "orphan-1".into(),
+                action: "add".into(),
+                target_user_code: "b001#and-1".into(),
+                proposal: "AAAA".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp-win".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "win-1".into(),
+                action: "add".into(),
+                target_user_code: "b001#and-1".into(),
+                proposal: "BBBB".into(),
+                ..Message::default()
+            },
+        )?;
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.commit".into(),
+                command_id: "mc-win".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 1,
+                proposal_id: "win-1".into(),
+                commit: "CCCC".into(),
+                ..Message::default()
+            },
+        )?;
+        let left: i64 = online.store.0.query_row(
+            "SELECT COUNT(*) FROM mls_group_proposals WHERE group_id=?",
+            [dm_gid],
+            |row| row.get(0),
+        )?;
+        assert_eq!(left, 1, "uncommitted orphan proposals at epoch 1 must be pruned on commit");
+
+        // Now add an uncommitted epoch-2 orphan proposal and verify startup cleanup removes it.
+        online.mls(
+            a_id,
+            &alice,
+            &Message {
+                kind: "mls.group.proposal".into(),
+                command_id: "mp-orphan-2".into(),
+                user_code: "a001#pc-11111111".into(),
+                group_id: dm_gid.into(),
+                epoch: 2,
+                proposal_id: "orphan-2".into(),
+                action: "add".into(),
+                target_user_code: "b001#pc-2".into(),
+                proposal: "DDDD".into(),
+                ..Message::default()
+            },
+        )?;
+        let cleaned = crate::mls_store::cleanup_orphan_proposals(&online.store)?;
+        assert_eq!(cleaned, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

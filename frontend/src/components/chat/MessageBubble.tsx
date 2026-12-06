@@ -89,6 +89,14 @@ export function parseQuote(content: string) {
   };
 }
 
+function isAttachmentPlaceholder(body: string, attachment: MessageItemData['attachment']): boolean {
+  if (!attachment) return false;
+  const trimmed = body.trim();
+  if (!trimmed) return true;
+  if (trimmed === attachment.fileName.trim()) return true;
+  return trimmed === `[文件] ${attachment.fileName.trim()}`;
+}
+
 export const MessageBubble = memo(function MessageBubble({
   message, bridge, grouped = false, tail = true, isGroupChat = true, onQuote, onCopy, onLocalDelete, onRecall, onJumpToQuote, onRetryInterrupted,
   canRecall = false, showTime = true, animateEntry = false, highlighted = false
@@ -193,6 +201,19 @@ export const MessageBubble = memo(function MessageBubble({
   const delivery = self ? message.deliveryState : undefined;
   const group = grouped ? (tail ? 'last' : 'middle') : (tail ? 'single' : 'first');
   const longReply = !self && body.length >= 72 && !quote && !message.attachment;
+  const attachmentCardOnly = Boolean(message.attachment && !message.imageSize);
+  const showTextBody = !message.imageSize
+    && (!message.attachment || (message.attachment.transport !== 'tls' && !isAttachmentPlaceholder(body, message.attachment)))
+    && (!quote || Boolean(body));
+  const hasBubbleContent = Boolean(
+    message.imageSize
+    || message.reasoningContent
+    || quote
+    || (showTextBody && body)
+    || message.streamState === 'streaming'
+    || message.streamState === 'interrupted'
+    || message.confirmCard
+  );
 
   return (
     <article data-testid={`message-${message.messageId}`} data-entering={animateEntry ? 'true' : undefined}
@@ -220,83 +241,106 @@ export const MessageBubble = memo(function MessageBubble({
         <div className={cn('group/bubble relative min-w-0 max-w-full', actionsVisible && 'z-20')}
           onPointerEnter={enterActions} onPointerLeave={leaveActions}>
           <ContextMenu items={menu}>
-            <div className={cn('message-bubble cirrus-bubble relative flow-root min-w-0 max-w-full select-text',
-              highlighted && 'ring-2 ring-inset ring-accent',
-              delivery === 'waiting' && 'opacity-60')}>
-              {message.attachment && <div className="mb-1"><FileCard attachment={message.attachment} bridge={bridge} self={self} /></div>}
-              {message.imageSize && <OnlineImage message={message} bridge={bridge} />}
-              {message.reasoningContent && (
-                <details data-testid={`message-reasoning-${message.messageId}`}
-                  className="mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
-                  <summary className="cursor-pointer select-none font-medium text-ink-2">思考过程</summary>
-                  <p className="mt-1 whitespace-pre-wrap break-words">{message.reasoningContent}</p>
-                </details>
-              )}
-              {quote && (
-                <blockquote data-testid={`message-quote-${message.messageId}`}
-                  className={cn('message-quote mb-1 cursor-pointer rounded-sm border-l-[3px] py-1 pl-2 pr-2 text-small', self ? 'border-read-tick bg-quote-out-bg' : 'border-accent bg-quote-in-bg')}
-                  onClick={() => onJumpToQuote?.(quote.author, quote.text)}>
-                  {quote.author
-                    ? <><span className="visually-hidden">&gt; </span><strong className={cn('block truncate font-semibold', self ? 'text-quote-out-name' : 'text-accent-text')}>{quote.author}</strong><span className="visually-hidden">: </span><span className={cn('block line-clamp-2 whitespace-pre-line', self ? 'text-quote-out-text' : 'text-bubble-in-meta')}>{quote.text}</span></>
-                    : <span className={cn('block line-clamp-2 whitespace-pre-line', self ? 'text-quote-out-text' : 'text-bubble-in-meta')}>{quote.raw}</span>}
-                </blockquote>
-              )}
-              {!message.imageSize && message.attachment?.transport !== 'tls' && (!quote || body) && (
-                <p data-testid={`message-content-${message.messageId}`} className="message-content message-content--wrap inline whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">
-                  <RichText text={body} self={self} onCopyPath={(path) => { bridge.dispatch(createCommand('message.copy', { text: path })); toast.success('路径已复制'); }} />
-                </p>
-              )}
-              {message.streamState === 'streaming' && (
-                <div data-testid={`message-streaming-${message.messageId}`} className="mt-2 flex items-center justify-between gap-2 border-t border-divider pt-1.5 text-small text-ink-2">
-                  <span>正在生成…</span>
-                  <button type="button" disabled={busy}
-                    onClick={() => run('bot.streamCancel', '停止生成', { messageId: message.messageId })}
-                    className="press inline-flex cursor-pointer items-center gap-1 rounded-sm border border-divider bg-surface px-2 py-0.5 text-small font-medium text-ink hover:bg-hover disabled:opacity-50">
-                    <Square size={11} aria-hidden="true" />停止生成
-                  </button>
-                </div>
-              )}
-              {message.streamState === 'interrupted' && (
-                <div data-testid={`message-interrupted-${message.messageId}`} className="mt-2 flex items-center justify-between gap-2 border-t border-danger-border/60 pt-1.5 text-small text-danger-text">
-                  <span className="inline-flex items-center gap-1"><AlertCircle size={13} aria-hidden="true" />回复已中断</span>
-                  <button type="button"
-                    onClick={() => (onRetryInterrupted ? onRetryInterrupted(message) : onQuote?.(message))}
-                    className="press inline-flex cursor-pointer items-center gap-1 rounded-sm border border-danger-border bg-danger-surface px-2 py-0.5 text-small font-medium text-danger-text hover:opacity-90">
-                    <RotateCcw size={12} aria-hidden="true" />回复中断，点击重试
-                  </button>
-                </div>
-              )}
-              {message.confirmCard && (
-                <div data-testid={`message-confirm-card-${message.confirmCard.card_id}`}
-                  className="mt-2 rounded-md border border-divider bg-surface p-2.5 text-small">
-                  <div className="flex items-center gap-1.5 font-semibold text-ink">
-                    <ShieldAlert size={14} aria-hidden="true" className="text-warning" />
-                    <span>{message.confirmCard.title}</span>
-                  </div>
-                  {message.confirmCard.description && (
-                    <p className="mt-1 whitespace-pre-wrap text-ink-2">{message.confirmCard.description}</p>
+            {(() => {
+              const bubbleNode = hasBubbleContent ? (
+                <div className={cn('message-bubble cirrus-bubble relative flow-root min-w-0 max-w-full select-text',
+                  highlighted && 'ring-2 ring-inset ring-accent',
+                  delivery === 'waiting' && 'opacity-60')}>
+                  {message.attachment && message.imageSize && <div className="mb-1"><FileCard attachment={message.attachment} bridge={bridge} self={self} /></div>}
+                  {message.imageSize && <OnlineImage message={message} bridge={bridge} />}
+                  {message.reasoningContent && (
+                    <details data-testid={`message-reasoning-${message.messageId}`}
+                      className="mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
+                      <summary className="cursor-pointer select-none font-medium text-ink-2">思考过程</summary>
+                      <p className="mt-1 whitespace-pre-wrap break-words">{message.reasoningContent}</p>
+                    </details>
                   )}
-                  {message.confirmCard.status === 'pending' ? (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <button type="button" disabled={busy}
-                        onClick={() => run('bot.confirmRespond', '允许一次', { cardId: message.confirmCard!.card_id, decision: 'approve' })}
-                        className="press cursor-pointer rounded-sm bg-accent px-2.5 py-1 text-small font-medium text-white hover:opacity-90 disabled:opacity-50">
-                        {message.confirmCard.allow_label || '允许一次'}
-                      </button>
-                      <button type="button" disabled={busy}
-                        onClick={() => run('bot.confirmRespond', '拒绝', { cardId: message.confirmCard!.card_id, decision: 'reject' })}
-                        className="press cursor-pointer rounded-sm border border-danger-border bg-danger-surface px-2.5 py-1 text-small font-medium text-danger-text hover:opacity-90 disabled:opacity-50">
-                        {message.confirmCard.deny_label || '拒绝'}
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="mt-1.5 font-medium text-ink-2">
-                      {message.confirmCard.status === 'approved' ? '已允许执行' : '已拒绝'}
+                  {quote && (
+                    <blockquote data-testid={`message-quote-${message.messageId}`}
+                      className={cn('message-quote mb-1 cursor-pointer rounded-sm border-l-[3px] py-1 pl-2 pr-2 text-small', self ? 'border-read-tick bg-quote-out-bg' : 'border-accent bg-quote-in-bg')}
+                      onClick={() => onJumpToQuote?.(quote.author, quote.text)}>
+                      {quote.author
+                        ? <><span className="visually-hidden">&gt; </span><strong className={cn('block truncate font-semibold', self ? 'text-quote-out-name' : 'text-accent-text')}>{quote.author}</strong><span className="visually-hidden">: </span><span className={cn('block line-clamp-2 whitespace-pre-line', self ? 'text-quote-out-text' : 'text-bubble-in-meta')}>{quote.text}</span></>
+                        : <span className={cn('block line-clamp-2 whitespace-pre-line', self ? 'text-quote-out-text' : 'text-bubble-in-meta')}>{quote.raw}</span>}
+                    </blockquote>
+                  )}
+                  {showTextBody && body && (
+                    <p data-testid={`message-content-${message.messageId}`} className="message-content message-content--wrap inline whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">
+                      <RichText text={body} self={self} onCopyPath={(path) => { bridge.dispatch(createCommand('message.copy', { text: path })); toast.success('路径已复制'); }} />
                     </p>
                   )}
+                  {message.streamState === 'streaming' && (
+                    <div data-testid={`message-streaming-${message.messageId}`} className="mt-2 flex items-center justify-between gap-2 border-t border-divider pt-1.5 text-small text-ink-2">
+                      <span>正在生成…</span>
+                      <button type="button" disabled={busy}
+                        onClick={() => run('bot.streamCancel', '停止生成', { messageId: message.messageId })}
+                        className="press inline-flex cursor-pointer items-center gap-1 rounded-sm border border-divider bg-surface px-2 py-0.5 text-small font-medium text-ink hover:bg-hover disabled:opacity-50">
+                        <Square size={11} aria-hidden="true" />停止生成
+                      </button>
+                    </div>
+                  )}
+                  {message.streamState === 'interrupted' && (
+                    <div data-testid={`message-interrupted-${message.messageId}`} className="mt-2 flex items-center justify-between gap-2 border-t border-danger-border/60 pt-1.5 text-small text-danger-text">
+                      <span className="inline-flex items-center gap-1"><AlertCircle size={13} aria-hidden="true" />回复已中断</span>
+                      <button type="button"
+                        onClick={() => (onRetryInterrupted ? onRetryInterrupted(message) : onQuote?.(message))}
+                        className="press inline-flex cursor-pointer items-center gap-1 rounded-sm border border-danger-border bg-danger-surface px-2 py-0.5 text-small font-medium text-danger-text hover:opacity-90">
+                        <RotateCcw size={12} aria-hidden="true" />回复中断，点击重试
+                      </button>
+                    </div>
+                  )}
+                  {message.confirmCard && (
+                    <div data-testid={`message-confirm-card-${message.confirmCard.card_id}`}
+                      className="mt-2 rounded-md border border-divider bg-surface p-2.5 text-small">
+                      <div className="flex items-center gap-1.5 font-semibold text-ink">
+                        <ShieldAlert size={14} aria-hidden="true" className="text-warning" />
+                        <span>{message.confirmCard.title}</span>
+                      </div>
+                      {message.confirmCard.description && (
+                        <p className="mt-1 whitespace-pre-wrap text-ink-2">{message.confirmCard.description}</p>
+                      )}
+                      {message.confirmCard.status === 'pending' ? (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" disabled={busy}
+                            onClick={() => run('bot.confirmRespond', '允许一次', { cardId: message.confirmCard!.card_id, decision: 'approve' })}
+                            className="press cursor-pointer rounded-sm bg-accent px-2.5 py-1 text-small font-medium text-white hover:opacity-90 disabled:opacity-50">
+                            {message.confirmCard.allow_label || '允许一次'}
+                          </button>
+                          <button type="button" disabled={busy}
+                            onClick={() => run('bot.confirmRespond', '拒绝', { cardId: message.confirmCard!.card_id, decision: 'reject' })}
+                            className="press cursor-pointer rounded-sm border border-danger-border bg-danger-surface px-2.5 py-1 text-small font-medium text-danger-text hover:opacity-90 disabled:opacity-50">
+                            {message.confirmCard.deny_label || '拒绝'}
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 font-medium text-ink-2">
+                          {message.confirmCard.status === 'approved' ? '已允许执行' : '已拒绝'}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              ) : null;
+              if (attachmentCardOnly && message.attachment) {
+                const card = (
+                  <FileCard
+                    attachment={message.attachment}
+                    bridge={bridge}
+                    self={self}
+                    highlighted={highlighted && !hasBubbleContent}
+                    waiting={delivery === 'waiting'}
+                  />
+                );
+                if (!bubbleNode) return card;
+                return (
+                  <div className={cn('flex min-w-0 max-w-full flex-col gap-1.5', self ? 'items-end' : 'items-start')}>
+                    {card}
+                    {bubbleNode}
+                  </div>
+                );
+              }
+              return bubbleNode ?? <span />;
+            })()}
           </ContextMenu>
           <MessageActions id={message.messageId} self={self} visible={actionsVisible}
             onPointerEnter={enterActions} onPointerLeave={leaveActions} onMenuOpenChange={setMoreOpen}

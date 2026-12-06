@@ -330,6 +330,10 @@ async fn main() -> Result<()> {
         .await
         .context("绑定 TCP 地址")?;
     let store = Store::open(&args.db).context("打开在线 SQLite 数据库")?;
+    let cleaned_proposals = mls_store::cleanup_orphan_proposals(&store)?;
+    if cleaned_proposals > 0 {
+        eprintln!("mls startup cleanup: removed {cleaned_proposals} orphan proposals");
+    }
     // 归档配置只安装一次，裁剪与 TTL 清理都读它，三个 --archive-* 参数才真正生效。
     archive::configure(archive::ArchiveConfig::new(
         args.archive_retention_days,

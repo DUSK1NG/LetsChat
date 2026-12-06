@@ -99,7 +99,7 @@ export function StartPrivateDialog({ pending, feedback, members = [], localUserC
           onPick={(member) => setCode(member.userCode)} />
         <div className="flex flex-col gap-1.5">
           <label className="flex flex-col gap-2 text-small text-ink-2">对方的用户代码
-            <input className={fieldClass} aria-describedby={hintId} placeholder="例如 B001" value={code} onChange={(event) => setCode(event.target.value)} disabled={pending} required />
+            <input className={fieldClass} aria-describedby={hintId} placeholder="例如 B001" value={code} onChange={(event) => setCode(event.target.value)} disabled={pending} autoFocus={members.length === 0} required />
           </label>
           <p id={hintId} className="text-small text-ink-3">点选上方成员或直接输入对方的用户代码。</p>
         </div>

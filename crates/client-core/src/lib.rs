@@ -128,6 +128,7 @@ pub(crate) struct Payload {
     is_private: bool,
     host_id: String,
     display_name: String,
+    bio: String,
     target_user_code: String,
     group_id: String,
     users: Vec<String>,
@@ -1022,6 +1023,17 @@ impl Client {
                                 .entry(reference.id.clone())
                                 .or_insert(reference)
                                 .clone();
+                            if state.edition == Edition::Online
+                                && !is_self
+                                && !reference.is_bot
+                                && session.has(ONLINE_SOCIAL)
+                            {
+                                let _ = session.connection.send(Message {
+                                    kind: "profile_get".into(),
+                                    target_user_code: reference.user_code.clone(),
+                                    ..Message::default()
+                                });
+                            }
                             message = state.select(reference);
                         }
                     }
@@ -1084,6 +1096,31 @@ impl Client {
                         .into();
                         message.target_user_code = payload.target_user_code;
                         message.action = payload.action;
+                        message.command_id = id.clone();
+                        delayed = true;
+                    }
+                    "profile.get" => {
+                        ensure!(session.has(ONLINE_SOCIAL), "服务器不支持个人资料同步");
+                        message.kind = "profile_get".into();
+                        message.target_user_code = payload.target_user_code;
+                        message.command_id = id.clone();
+                        delayed = true;
+                    }
+                    "profile.save" => {
+                        ensure!(session.has(ONLINE_SOCIAL), "服务器不支持个人资料同步");
+                        let name = payload.display_name.trim();
+                        let display_name = if name.is_empty() {
+                            state.identity.username.clone()
+                        } else {
+                            name.to_owned()
+                        };
+                        message.kind = "profile_save".into();
+                        message.profile = Some(lan_chat_protocol::OnlineProfile {
+                            user_code: state.identity.user_code.clone(),
+                            display_name,
+                            bio: payload.bio.trim().to_owned(),
+                            ..lan_chat_protocol::OnlineProfile::default()
+                        });
                         message.command_id = id.clone();
                         delayed = true;
                     }
@@ -1417,12 +1454,13 @@ impl Client {
             "users_response" => state.members = std::mem::take(&mut message.user_details),
             "dm_contacts" => {
                 for user in &message.user_details {
-                    let reference = Conversation::dm_bot(
+                    let mut reference = Conversation::dm_bot(
                         &user.user_code,
                         &user.username,
                         user.is_bot,
                         &user.bot_type,
                     );
+                    reference.bio.clone_from(&user.bio);
                     state.direct.insert(reference.id.clone(), reference);
                 }
             }
@@ -1462,7 +1500,59 @@ impl Client {
                 kind: "friend_list".into(),
                 ..Message::default()
             })?,
-            "friend_list" => state.friends = std::mem::take(&mut message.profiles),
+            "friend_list" => {
+                for profile in &message.profiles {
+                    let key = profile.user_code.to_ascii_lowercase();
+                    if let Some(existing) = state.direct.get_mut(&key)
+                        && !profile.bio.is_empty()
+                    {
+                        existing.bio.clone_from(&profile.bio);
+                    }
+                    if let Some(active) = state.active.as_mut()
+                        && active.kind == "dm"
+                        && active.user_code.eq_ignore_ascii_case(&profile.user_code)
+                        && !profile.bio.is_empty()
+                    {
+                        active.bio.clone_from(&profile.bio);
+                    }
+                }
+                state.friends = std::mem::take(&mut message.profiles);
+            }
+            "profile_get" | "profile_save" => {
+                if let Some(profile) = message.profile.clone() {
+                    let is_self = profile.friendship == "self"
+                        || (!state.identity.user_code.is_empty()
+                            && profile
+                                .user_code
+                                .eq_ignore_ascii_case(&state.identity.user_code));
+                    if is_self {
+                        state.self_bio.clone_from(&profile.bio);
+                        if !profile.display_name.is_empty() {
+                            state.identity.username.clone_from(&profile.display_name);
+                        }
+                    } else {
+                        let key = profile.user_code.to_ascii_lowercase();
+                        if let Some(existing) = state.direct.get_mut(&key) {
+                            existing.bio.clone_from(&profile.bio);
+                            if !profile.display_name.is_empty() {
+                                existing.title.clone_from(&profile.display_name);
+                            }
+                        }
+                        if let Some(active) = state.active.as_mut()
+                            && active.kind == "dm"
+                            && active.user_code.eq_ignore_ascii_case(&profile.user_code)
+                        {
+                            active.bio.clone_from(&profile.bio);
+                            if !profile.display_name.is_empty() {
+                                active.title.clone_from(&profile.display_name);
+                            }
+                        }
+                    }
+                }
+                if state.room_commands.remove(&message.command_id) {
+                    self.result(&message.command_id, Ok(()));
+                }
+            }
             "group_create" => {
                 if state.room_commands.remove(&message.command_id) {
                     let group = message.groups.pop().context("服务器未返回新建群聊")?;
@@ -1486,12 +1576,15 @@ impl Client {
                         .is_some_and(|session| session.has(LAN_ROOM_ROLES));
                 if requested || reassigned {
                     let reference = if message.kind == "dm_lookup" {
-                        let item = Conversation::dm_bot(
+                        let mut item = Conversation::dm_bot(
                             &message.user_code,
                             &message.username,
                             message.is_bot,
                             &message.bot_type,
                         );
+                        if let Some(user) = message.user_details.first() {
+                            item.bio.clone_from(&user.bio);
+                        }
                         state.direct.insert(item.id.clone(), item.clone());
                         item
                     } else {
@@ -2039,16 +2132,23 @@ impl Client {
     }
 
     async fn reset_e2ee_keys(&self, session: &session::Session, force_reset: bool) -> Result<()> {
-        let package = {
+        let (package, leaf_id) = {
             let mut guard = session.connection.crypto.lock().expect("MLS state");
             let crypto = guard.as_mut().context("加密组件未就绪")?;
-            crypto.reset_identity()?
+            let package = crypto.reset_identity()?;
+            (package, crypto.identity.clone())
+        };
+        let actor_code = if leaf_id.contains('#') {
+            leaf_id
+        } else {
+            String::new()
         };
         session
             .connection
             .request(Message {
                 kind: "mls.key_package.publish".into(),
                 protocol_version: "mls-v1".into(),
+                user_code: actor_code.clone(),
                 key_package: base64::Engine::encode(
                     &base64::engine::general_purpose::STANDARD,
                     package,
@@ -2056,12 +2156,19 @@ impl Client {
                 ..Message::default()
             })
             .await?;
-        if session.has(E2EE_GROUP_TEXT) {
-            let active = self.state.lock().expect("client state").active.clone();
+        if session.has(E2EE_GROUP_TEXT) || session.has(E2EE_DM_TEXT) {
+            let (active, self_code) = {
+                let state = self.state.lock().expect("client state");
+                (state.active.clone(), state.identity.user_code.clone())
+            };
             if let Some(conv) = active {
                 let target = match conv.kind {
                     "room" => Some((transfers::room_mls_group_id(&conv.id), conv.id)),
                     "group" => Some((transfers::online_mls_group_id(&conv.id), conv.id)),
+                    "dm" if !conv.user_code.is_empty() && !self_code.is_empty() => Some((
+                        transfers::dm_mls_group_id(&self_code, &conv.user_code),
+                        String::new(),
+                    )),
                     _ => None,
                 };
                 if let Some((mls_gid, scope)) = target {
@@ -2069,6 +2176,7 @@ impl Client {
                         .connection
                         .request(Message {
                             kind: "mls.group.rejoin_request".into(),
+                            user_code: actor_code,
                             group_id: mls_gid,
                             room: scope,
                             action: if force_reset {
@@ -2845,6 +2953,94 @@ mod tests {
                 .all(|(event, payload)| event != "chat:result" || payload["ok"] == true),
             "all dispatched commands should succeed"
         );
+        fs::remove_dir_all(dir).expect("清理临时目录");
+    }
+
+    #[tokio::test]
+    async fn profile_bio_updates_identity_direct_and_active_conversation() {
+        let (client, ui, dir) = client(Edition::Online);
+        let (session, mut wire_rx) = session::Session::fake(vec![ONLINE_SOCIAL.into()]);
+        let network = session.connection.clone();
+        let generation = session.connection.generation;
+        {
+            let mut state = client.state.lock().expect("client state");
+            state.phase = "connected";
+            state.generation = Some(generation);
+            state.identity.username = "Alice".into();
+            state.identity.user_code = "A001".into();
+            state.session = Some(session);
+        }
+
+        // Dispatch profile.save -> sends profile_save with bio.
+        dispatch(
+            &client,
+            "save-bio-1",
+            "profile.save",
+            json!({"displayName": "Alice", "bio": "保持热爱，奔赴山海"}),
+        )
+        .await;
+        let wire = wire_rx.try_recv().expect("profile_save wire frame");
+        assert_eq!(wire.kind, "profile_save");
+        assert_eq!(wire.command_id, "save-bio-1");
+        assert_eq!(wire.profile.as_ref().unwrap().bio, "保持热爱，奔赴山海");
+
+        // Apply self profile_save reply -> updates identity.bio.
+        client.received(
+            &network,
+            Message {
+                kind: "profile_save".into(),
+                command_id: "save-bio-1".into(),
+                profile: Some(lan_chat_protocol::OnlineProfile {
+                    user_code: "A001".into(),
+                    display_name: "Alice".into(),
+                    bio: "保持热爱，奔赴山海".into(),
+                    friendship: "self".into(),
+                    ..Default::default()
+                }),
+                ..Message::default()
+            },
+        );
+        // Apply peer dm_contacts + selectDirect -> activeConversation carries peer bio.
+        client.received(
+            &network,
+            Message {
+                kind: "dm_contacts".into(),
+                user_details: vec![lan_chat_protocol::OnlineUser {
+                    username: "Bob".into(),
+                    user_code: "B001".into(),
+                    bio: "代码重构中".into(),
+                    ..Default::default()
+                }],
+                ..Message::default()
+            },
+        );
+        dispatch(
+            &client,
+            "sel-bob",
+            "conversation.selectDirect",
+            json!({"userCode": "B001", "displayName": "Bob"}),
+        )
+        .await;
+
+        let latest_state = ui
+            .0
+            .lock()
+            .expect("events")
+            .iter()
+            .rev()
+            .find(|(event, _)| event == "chat:state")
+            .map(|(_, payload)| payload.clone())
+            .expect("chat:state snapshot");
+        assert_eq!(latest_state["identity"]["bio"], "保持热爱，奔赴山海");
+        assert_eq!(latest_state["navigation"]["activeConversation"]["bio"], "代码重构中");
+        assert!(
+            latest_state["directMessages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["userCode"] == "B001" && d["bio"] == "代码重构中")
+        );
+
         fs::remove_dir_all(dir).expect("清理临时目录");
     }
 }

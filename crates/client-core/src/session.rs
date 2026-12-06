@@ -83,6 +83,43 @@ impl Session {
             receiver,
         )
     }
+
+    /// A connected session whose requests are answered by `respond`; the reply keeps the request's
+    /// kind unless `respond` sets one. Messages sent without a command id get no reply.
+    #[cfg(test)]
+    pub(crate) fn fake_server(respond: impl Fn(&Message) -> Message + Send + 'static) -> Self {
+        let (sender, mut receiver) = mpsc::channel(32);
+        let (epoch_tx, epoch) = watch::channel(Some(1));
+        let connection = Network {
+            generation: Uuid::new_v4(),
+            crypto: Arc::new(Mutex::new(None)),
+            transfer: Arc::new(tokio::sync::Mutex::new(())),
+            sender,
+            epoch,
+            requests: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let server = connection.clone();
+        tokio::spawn(async move {
+            let _connected = epoch_tx;
+            while let Some(message) = receiver.recv().await {
+                if message.command_id.is_empty() {
+                    continue;
+                }
+                let mut reply = respond(&message);
+                reply.command_id.clone_from(&message.command_id);
+                if reply.kind.is_empty() {
+                    reply.kind.clone_from(&message.kind);
+                }
+                server.complete(&reply);
+            }
+        });
+        Self {
+            connection,
+            shutdown: Arc::new(Mutex::new(None)),
+            task: Arc::new(tokio::sync::Mutex::new(None)),
+            capabilities: vec![],
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -727,6 +764,10 @@ impl Client {
             if session.has(ONLINE_SOCIAL) {
                 network.send(Message {
                     kind: "friend_list".into(),
+                    ..Message::default()
+                })?;
+                network.send(Message {
+                    kind: "profile_get".into(),
                     ..Message::default()
                 })?;
             }

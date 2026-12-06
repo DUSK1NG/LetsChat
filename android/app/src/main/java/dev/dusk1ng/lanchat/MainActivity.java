@@ -8,6 +8,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -65,6 +66,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -284,6 +286,9 @@ public final class MainActivity extends Activity {
     private String lanExpectedFpDraft = "";
     private String lanUserCodeDraft = "";
     private volatile MlsSessionManager mlsSession;
+    private final Object mlsLock = new Object();
+    private final List<JSONObject> pendingIncomingMls = new ArrayList<>();
+    private final Map<String, List<String>> groupMemberCodes = new LinkedHashMap<>();
     private Contact groupDetails;
     private boolean directorySelected;
     private LinearLayout messages;
@@ -307,6 +312,11 @@ public final class MainActivity extends Activity {
     private Contact active;
     private String ownCode;
     private String username;
+    private String ownBio = "";
+    private final Map<String, String> bioCache = new LinkedHashMap<>();
+    private TextView activeHeaderBio;
+    private String activeHeaderCode;
+    private File pendingInstallApk;
 
     /** Internal extras set by {@link NotificationRouteActivity}; never read from external links. */
     static final String EXTRA_ROUTE_RECIPIENT = "dev.dusk1ng.lanchat.route.recipient";
@@ -603,6 +613,15 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (pendingInstallApk != null && pendingInstallApk.isFile() && UpdateInstaller.mayInstall(this)) {
+            File apk = pendingInstallApk;
+            pendingInstallApk = null;
+            startActivity(UpdateInstaller.installIntent(this, apk));
+        }
+    }
+
     @Override protected void onStop() {
         foreground = false;
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
@@ -681,6 +700,7 @@ public final class MainActivity extends Activity {
         code.setSingleLine(true);
         if (registering) addSpaced(form, code, 8);
         EditText password = field("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSingleLine(true);
         password.setAutofillHints(registering ? "newPassword" : View.AUTOFILL_HINT_PASSWORD);
         addSpaced(form, password, 8);
         if (!error.isEmpty()) {
@@ -810,6 +830,9 @@ public final class MainActivity extends Activity {
                         }
                     }
                     refreshContacts.run();
+                    if (supportsSocial) {
+                        fetchBioQuietly(session, userCode, true);
+                    }
                     if (groupsAvailable) refreshGroups(true);
                     syncNotifications(false);
                     openNotificationChat();
@@ -827,6 +850,14 @@ public final class MainActivity extends Activity {
                 while (true) {
                     JSONObject packet = session.receive();
                     if (session.completeRequest(packet)) continue;
+                    String pktType = packet.optString("type", "");
+                    if ("mls.group.welcome".equals(pktType)
+                            || "mls.group.proposal".equals(pktType)
+                            || "mls.group.commit".equals(pktType)
+                            || "mls.group.rejoin_request".equals(pktType)) {
+                        handleReaderMlsPacket(session, packet);
+                        continue;
+                    }
                     main.post(() -> {
                         if (connection != session) return;
                         try {
@@ -945,6 +976,7 @@ public final class MainActivity extends Activity {
                         JSONObject user = users.getJSONObject(i);
                         String code = user.getString("user_code");
                         Boolean formalBot = parseFormalBot(user, botPlatformAvailable);
+                        cacheBio(code, user.optString("bio", ""));
                         Contact contact = new Contact(code, user.getString("username"), false, formalBot);
                         Contact prior = contacts.put(key(code), contact);
                         changed |= !contact.equals(prior);
@@ -956,6 +988,12 @@ public final class MainActivity extends Activity {
             case "dm_lookup" -> {
                 String code = packet.getString("user_code");
                 Boolean formalBot = parseFormalBot(packet, botPlatformAvailable);
+                JSONArray details = packet.optJSONArray("user_details");
+                if (details != null && details.length() > 0) {
+                    cacheBio(code, details.getJSONObject(0).optString("bio", ""));
+                } else if (packet.has("bio")) {
+                    cacheBio(code, packet.optString("bio", ""));
+                }
                 Contact contact = new Contact(code, packet.getString("username"), false, formalBot);
                 contacts.put(key(code), contact);
                 openChat(contact);
@@ -1092,17 +1130,7 @@ public final class MainActivity extends Activity {
                 if (friendRows != null) refreshFriends();
             }
             case "mls.group.welcome", "mls.group.proposal", "mls.group.commit", "mls.group.rejoin_request" -> {
-                MlsSessionManager mls = mlsSession;
-                ChatConnection session = connection;
-                if (mls != null && session != null) {
-                    socialRequests.execute(() -> {
-                        try {
-                            mls.handleMlsEvent(packet, session::request);
-                        } catch (IOException | JSONException ignored) {
-                            // Sync retry on next send handles transient MLS control errors.
-                        }
-                    });
-                }
+                handleReaderMlsPacket(connection, packet);
             }
             case "rooms_list" -> {
                 JSONArray details = packet.optJSONArray("room_details");
@@ -1357,8 +1385,59 @@ public final class MainActivity extends Activity {
     private record Profile(String code, String name, String bio, String friendship) {
         static Profile read(JSONObject value) throws JSONException {
             return new Profile(value.getString("user_code"), value.getString("display_name"),
-                    value.getString("bio"), value.getString("friendship"));
+                    value.optString("bio", ""), value.getString("friendship"));
         }
+    }
+
+    private void cacheBio(String userCode, String bio) {
+        if (userCode == null || userCode.isEmpty()) return;
+        String cleaned = bio == null ? "" : bio.trim();
+        bioCache.put(key(userCode), cleaned);
+        if (ownCode != null && ownCode.equalsIgnoreCase(userCode)) {
+            ownBio = cleaned;
+        }
+        if (activeHeaderBio != null && activeHeaderCode != null && activeHeaderCode.equalsIgnoreCase(userCode)
+                && active != null && !active.group()) {
+            boolean self = ownCode != null && ownCode.equalsIgnoreCase(userCode);
+            boolean bot = MlsSessionManager.isBotPeer(active.formalBot(), botPlatformAvailable, active.code(), active.name());
+            if (!self && !bot) {
+                activeHeaderBio.setText(cleaned);
+                activeHeaderBio.setVisibility(cleaned.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        }
+    }
+
+    private void fetchBioQuietly(ChatConnection session, String targetCode, boolean selfProfile) {
+        if (session == null || targetCode == null || targetCode.isEmpty()) return;
+        socialRequests.execute(() -> {
+            try {
+                JSONObject req = new JSONObject().put("type", "profile_get");
+                if (!selfProfile) req.put("target_user_code", targetCode);
+                JSONObject reply = session.request(req);
+                JSONObject profileObj = reply.optJSONObject("profile");
+                if (profileObj == null) return;
+                Profile parsed = Profile.read(profileObj);
+                main.post(() -> {
+                    if (isDestroyed() || connection != session) return;
+                    cacheBio(parsed.code(), parsed.bio());
+                });
+            } catch (IOException | JSONException ignored) {
+                // Header bio lookup is optional best-effort enrichment.
+            }
+        });
+    }
+
+    private void requestDialogInputFocus(AlertDialog dialog, EditText input) {
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        input.post(() -> {
+            if (!dialog.isShowing()) return;
+            input.requestFocus();
+            input.setSelection(input.getText() == null ? 0 : input.getText().length());
+            InputMethodManager imm = getSystemService(InputMethodManager.class);
+            if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     private interface SocialReply {
@@ -1537,6 +1616,7 @@ public final class MainActivity extends Activity {
             if (values != null) {
                 for (int i = 0; i < values.length(); i++) {
                     Profile profile = Profile.read(values.getJSONObject(i));
+                    cacheBio(profile.code(), profile.bio());
                     if ("friend".equals(profile.friendship())) friends.add(profile);
                 }
             }
@@ -1562,27 +1642,30 @@ public final class MainActivity extends Activity {
             }
             AlertDialog dialog = new AlertDialog.Builder(this).setTitle("创建群聊").setView(content)
                     .setNegativeButton("取消", null).setPositiveButton("创建", null).create();
-            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                String title = name.getText().toString().trim();
-                JSONArray members = new JSONArray();
-                for (int i = 0; i < choices.size(); i++) {
-                    if (choices.get(i).isChecked()) members.put(friends.get(i).code());
-                }
-                if (title.isEmpty() || title.codePointCount(0, title.length()) > 32) {
-                    name.setError("群名需要 1–32 字");
-                    return;
-                }
-                if (members.length() < 1 || members.length() > 19) {
-                    toast("请选择 1–19 位好友");
-                    return;
-                }
-                dialog.dismiss();
-                socialRequest("group_create", created -> {
-                    Group group = readGroup(created.getJSONArray("groups").getJSONObject(0));
-                    groupDirectory.put(key(group.contact().code()), group);
-                    openChat(group.contact());
-                }, "room", title, "users", members);
-            }));
+            dialog.setOnShowListener(ignored -> {
+                requestDialogInputFocus(dialog, name);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                    String title = name.getText().toString().trim();
+                    JSONArray members = new JSONArray();
+                    for (int i = 0; i < choices.size(); i++) {
+                        if (choices.get(i).isChecked()) members.put(friends.get(i).code());
+                    }
+                    if (title.isEmpty() || title.codePointCount(0, title.length()) > 32) {
+                        name.setError("群名需要 1–32 字");
+                        return;
+                    }
+                    if (members.length() < 1 || members.length() > 19) {
+                        toast("请选择 1–19 位好友");
+                        return;
+                    }
+                    dialog.dismiss();
+                    socialRequest("group_create", created -> {
+                        Group group = readGroup(created.getJSONArray("groups").getJSONObject(0));
+                        groupDirectory.put(key(group.contact().code()), group);
+                        openChat(group.contact());
+                    }, "room", title, "users", members);
+                });
+            });
             dialog.show();
         });
     }
@@ -1595,6 +1678,14 @@ public final class MainActivity extends Activity {
             boolean owner = "owner".equals(details.role());
             boolean administer = groupManagementAvailable && (owner || "admin".equals(details.role()));
             JSONArray members = response.getJSONArray("profiles");
+            List<String> cachedCodes = new ArrayList<>();
+            for (int i = 0; i < members.length(); i++) {
+                String c = members.getJSONObject(i).optString("user_code", "").trim();
+                if (!c.isEmpty()) cachedCodes.add(c);
+            }
+            if (!cachedCodes.isEmpty()) {
+                groupMemberCodes.put(key(current.code()), cachedCodes);
+            }
             LinearLayout body = socialPage(current.name(), () -> openChat(current), false);
             groupDetails = current;
             if (groupManagementAvailable) {
@@ -1795,6 +1886,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showProfile(Profile profile, Runnable back, boolean slideFromLeft) {
+        cacheBio(profile.code(), profile.bio());
         LinearLayout body = socialPage("个人主页", back, slideFromLeft);
         LinearLayout cover = column();
         cover.setPadding(dp(20), dp(22), dp(20), dp(26));
@@ -1847,18 +1939,21 @@ public final class MainActivity extends Activity {
         addSpaced(form, bio, 8);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("编辑资料").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            try {
-                JSONObject changes = new JSONObject().put("display_name", name.getText().toString())
-                        .put("bio", bio.getText().toString());
-                socialRequest("profile_save", response -> {
-                    dialog.dismiss();
-                    showProfile(Profile.read(response.getJSONObject("profile")), back, false);
-                }, "profile", changes);
-            } catch (JSONException error) {
-                name.setError(errorText(error));
-            }
-        }));
+        dialog.setOnShowListener(ignored -> {
+            requestDialogInputFocus(dialog, name);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                try {
+                    JSONObject changes = new JSONObject().put("display_name", name.getText().toString())
+                            .put("bio", bio.getText().toString());
+                    socialRequest("profile_save", response -> {
+                        dialog.dismiss();
+                        showProfile(Profile.read(response.getJSONObject("profile")), back, false);
+                    }, "profile", changes);
+                } catch (JSONException error) {
+                    name.setError(errorText(error));
+                }
+            });
+        });
         dialog.show();
     }
 
@@ -1946,9 +2041,11 @@ public final class MainActivity extends Activity {
         LinearLayout body = column();
         body.setPadding(dp(22), dp(12), dp(22), 0);
         body.addView(code);
-        new AlertDialog.Builder(this).setTitle("发起私信").setView(body).setNegativeButton("取消", null)
-                .setPositiveButton("打开", (dialog, which) -> send("dm_lookup", "target_user_code",
-                        code.getText().toString().trim(), "command_id", UUID.randomUUID().toString())).show();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("发起私信").setView(body).setNegativeButton("取消", null)
+                .setPositiveButton("打开", (d, which) -> send("dm_lookup", "target_user_code",
+                        code.getText().toString().trim(), "command_id", UUID.randomUUID().toString())).create();
+        dialog.setOnShowListener(ignored -> requestDialogInputFocus(dialog, code));
+        dialog.show();
     }
 
     private void openChat(Contact contact) {
@@ -1970,13 +2067,17 @@ public final class MainActivity extends Activity {
         else MessagePushService.markRead(this, ownCode, contact.code());
         contactRows = null;
         page = newPage(1);
-        LinearLayout header = bar(contact.name());
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(59));
+        header.setPadding(dp(7), dp(5), dp(7), dp(5));
+        header.setBackground(card(WHITE, 20));
         header.addView(iconButton("返回", R.drawable.ic_back, false, () -> {
             if (!isActive(contact.code())) return;
             if (chatSearch.open) chatSearch.setOpen(false);
             else if (socialBack != null) socialBack.run();
             else showHome(false);
-        }), 0);
+        }));
         LinearLayout.LayoutParams iconPosition = new LinearLayout.LayoutParams(dp(36), dp(36));
         iconPosition.setMarginStart(dp(9));
         TextView identity = avatar(contact.name());
@@ -1987,7 +2088,57 @@ public final class MainActivity extends Activity {
             identity.setContentDescription("查看 " + contact.name() + " 的个人主页");
             identity.setOnClickListener(view -> openProfile(contact.code(), () -> openChat(contact)));
         }
-        header.addView(identity, 1, iconPosition);
+        header.addView(identity, iconPosition);
+
+        LinearLayout titleColumn = column();
+        titleColumn.setGravity(Gravity.CENTER_VERTICAL);
+        titleColumn.setPadding(dp(10), 0, dp(8), 0);
+        TextView nameHeading = label(contact.name(), 18, INK);
+        nameHeading.setTypeface(boldFont);
+        nameHeading.setSingleLine(true);
+        nameHeading.setEllipsize(TextUtils.TruncateAt.END);
+        if (!contact.group()) {
+            TextView codeTag = label("#" + contact.code(), 12, MUTED);
+            codeTag.setTypeface(regularFont);
+            codeTag.setSingleLine(true);
+            titleColumn.addView(new InlineTitleRow(nameHeading, codeTag, dp(6)), new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            titleColumn.addView(nameHeading, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        boolean isSelfHelper = !contact.group() && ownCode != null && ownCode.equalsIgnoreCase(contact.code());
+        boolean isAiBot = !contact.group() && !isSelfHelper
+                && MlsSessionManager.isBotPeer(contact.formalBot(), botPlatformAvailable, contact.code(), contact.name());
+        TextView bioView = label("", 12, MUTED);
+        bioView.setSingleLine(true);
+        bioView.setEllipsize(TextUtils.TruncateAt.END);
+        if (contact.group()) {
+            bioView.setVisibility(View.GONE);
+        } else if (isSelfHelper) {
+            bioView.setText("我的设备 · 跨设备互传");
+            bioView.setVisibility(View.VISIBLE);
+        } else if (isAiBot) {
+            bioView.setText("AI 对话 · 非加密");
+            bioView.setVisibility(View.VISIBLE);
+        } else {
+            String cachedBio = bioCache.get(key(contact.code()));
+            if (cachedBio != null && !cachedBio.isEmpty()) {
+                bioView.setText(cachedBio);
+                bioView.setVisibility(View.VISIBLE);
+            } else {
+                bioView.setVisibility(View.GONE);
+                if (!lanMode && socialAvailable && !bioCache.containsKey(key(contact.code()))) {
+                    fetchBioQuietly(connection, contact.code(), false);
+                }
+            }
+        }
+        activeHeaderBio = bioView;
+        activeHeaderCode = contact.code();
+        LinearLayout.LayoutParams bioLp = new LinearLayout.LayoutParams(-1, -2);
+        bioLp.topMargin = dp(2);
+        titleColumn.addView(bioView, bioLp);
+        header.addView(titleColumn, new LinearLayout.LayoutParams(0, -2, 1));
+
         ImageButton search = iconButton("搜索", R.drawable.ic_search, false, () -> {
             if (isActive(contact.code())) chatSearch.setOpen(true);
         });
@@ -1995,23 +2146,6 @@ public final class MainActivity extends Activity {
         FrameLayout headerSlot = new FrameLayout(this);
         headerSlot.addView(header, new FrameLayout.LayoutParams(-1, -2));
         page.addView(headerSlot);
-
-        boolean isSelfHelper = !contact.group() && ownCode != null && ownCode.equalsIgnoreCase(contact.code());
-        boolean isAiBot = !contact.group() && !isSelfHelper
-                && MlsSessionManager.isBotPeer(contact.formalBot(), botPlatformAvailable, contact.code(), contact.name());
-        boolean isEncryptedChat = contact.group()
-                ? e2eeGroupTextAvailable
-                : (e2eeDmTextAvailable && !isAiBot);
-        if (isSelfHelper || isAiBot || isEncryptedChat) {
-            String badgeText = isAiBot
-                    ? "🤖 AI 对话 · 非加密"
-                    : isSelfHelper
-                            ? (isEncryptedChat ? "🔒 我的设备 · 端到端加密 · 跨设备互传" : "我的设备 · 跨设备互传")
-                            : "🔒 端到端加密";
-            TextView chatBadge = label(badgeText, 12, isAiBot ? MUTED : ACCENT);
-            chatBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
-            page.addView(chatBadge);
-        }
 
         chatBody = new FrameLayout(this);
         LinearLayout conversation = column();
@@ -2147,6 +2281,8 @@ public final class MainActivity extends Activity {
     }
 
     private void releaseChatPanels() {
+        activeHeaderBio = null;
+        activeHeaderCode = null;
         if (chatSearch != null) {
             chatSearch.dispose();
             chatSearch = null;
@@ -2560,6 +2696,15 @@ public final class MainActivity extends Activity {
                 boolean isSelfHelper = !group && ownCode != null && ownCode.equalsIgnoreCase(pending.peer().code());
                 boolean isAiBot = !group && !isSelfHelper
                         && MlsSessionManager.isBotPeer(pending.peer().formalBot(), botPlatformAvailable, pending.peer().code(), pending.peer().name());
+                boolean mustEncrypt = group ? e2eeGroupTextAvailable : e2eeDmTextAvailable && !isAiBot;
+                if (mustEncrypt && (mls == null || (!group && ownCode == null))) {
+                    main.post(() -> {
+                        if (connection != session || !pendingTexts.containsKey(id)) return;
+                        failText(id);
+                        toast("加密组件未就绪，消息未发送");
+                    });
+                    return;
+                }
                 JSONObject wire;
                 if (lanMode && group) {
                     if (e2eeGroupTextAvailable && mls != null) {
@@ -2573,7 +2718,9 @@ public final class MainActivity extends Activity {
                 } else if (group && e2eeGroupTextAvailable && mls != null) {
                     String gid = MlsSessionManager.onlineGroupId(pending.peer().code());
                     List<String> targets = new ArrayList<>();
-                    if (ownCode != null) targets.add(ownCode);
+                    List<String> cachedMembers = groupMemberCodes.get(key(pending.peer().code()));
+                    if (cachedMembers != null) targets.addAll(cachedMembers);
+                    if (ownCode != null && !targets.contains(ownCode)) targets.add(ownCode);
                     mls.ensureEncryptedGroup(gid, pending.peer().code(), targets, session::request);
                     JSONObject crypto = mls.protectTextEnvelope(gid, id, pending.text());
                     wire = packet("group_send", "group_id", pending.peer().code(), "content", "", "crypto", crypto, "message_id", id);
@@ -2854,13 +3001,7 @@ public final class MainActivity extends Activity {
         } else if (row.attachment() != null) {
             ChatConnection.Attachment file = row.attachment();
             Contact conversation = active;
-            Button save = button(file.name() + "\n保存 · " + android.text.format.Formatter.formatFileSize(this, file.size()),
-                    false, () -> downloadFile(conversation, file));
-            save.setMaxWidth(bubbleWidth);
-            save.setMaxLines(3);
-            save.setEllipsize(TextUtils.TruncateAt.END);
-            save.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            cluster.addView(save, new LinearLayout.LayoutParams(-2, -2));
+            cluster.addView(buildFileCardView(conversation, row, file, self, bubbleWidth), new LinearLayout.LayoutParams(-2, -2));
         } else {
             TextView bubble = label("", 16, self ? BUBBLE_SELF_INK : INK);
             String body = messageText(row);
@@ -3409,7 +3550,132 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private File cachedAttachmentFile(ChatConnection.Attachment file) {
+        String idSafe = (file.id() == null ? "file" : file.id()).replaceAll("[^A-Za-z0-9_-]", "_");
+        String nameSafe = (file.name() == null ? "attachment" : file.name()).replaceAll("[\\\\/:*?\"<>|\\x00-\\x1F]", "_");
+        File dir = new File(getCacheDir(), "attachments");
+        return new File(dir, idSafe + "_" + nameSafe);
+    }
+
+    private View buildFileCardView(Contact conversation, ChatMessage row, ChatConnection.Attachment file, boolean self, int maxWidth) {
+        FileTypeStyle typeStyle = FileTypeStyle.classify(file.name());
+        File cached = cachedAttachmentFile(file);
+        boolean isCached = cached.isFile() && cached.length() == file.size();
+
+        LinearLayout cardRow = new LinearLayout(this);
+        cardRow.setOrientation(LinearLayout.HORIZONTAL);
+        cardRow.setGravity(Gravity.CENTER_VERTICAL);
+        cardRow.setMinimumWidth(Math.min(dp(260), maxWidth));
+        cardRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        cardRow.setElevation(dp(2));
+        cardRow.setBackground(ripple(card(WHITE, 16), false));
+
+        FileIconView icon = new FileIconView(this, typeStyle);
+        cardRow.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(44)));
+
+        LinearLayout info = column();
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, -2, 1);
+        infoLp.setMarginStart(dp(10));
+        infoLp.setMarginEnd(dp(10));
+
+        TextView fileName = label(file.name(), 14, INK);
+        fileName.setTypeface(mediumFont);
+        fileName.setMaxLines(2);
+        fileName.setEllipsize(TextUtils.TruncateAt.END);
+        fileName.setMaxWidth(Math.max(dp(120), maxWidth - dp(128)));
+        info.addView(fileName);
+
+        String sizeStr = android.text.format.Formatter.formatFileSize(this, file.size());
+        TextView meta = label(sizeStr + " · " + (isCached ? "已下载 · 点击打开" : typeStyle.label() + " · 点击下载"), 12, MUTED);
+        meta.setSingleLine(true);
+        meta.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
+        metaLp.topMargin = dp(2);
+        info.addView(meta, metaLp);
+        cardRow.addView(info, infoLp);
+
+        TextView actionPill = label(isCached ? "打开" : "下载", 12, ACCENT);
+        actionPill.setTypeface(mediumFont);
+        actionPill.setPadding(dp(10), dp(5), dp(10), dp(5));
+        actionPill.setBackground(surface(TINT, 10));
+        cardRow.addView(actionPill, new LinearLayout.LayoutParams(-2, -2));
+
+        cardRow.setOnClickListener(view -> {
+            File current = cachedAttachmentFile(file);
+            if (current.isFile() && current.length() == file.size()) {
+                openCachedAttachment(current, file);
+            } else {
+                downloadFile(conversation, file, false, meta, actionPill, sizeStr, typeStyle.label());
+            }
+        });
+        cardRow.setOnLongClickListener(anchor -> {
+            showFileActions(anchor, conversation, row, file, self, meta, actionPill, sizeStr, typeStyle.label());
+            return true;
+        });
+        return cardRow;
+    }
+
+    private void showFileActions(View anchor, Contact peer, ChatMessage row, ChatConnection.Attachment file, boolean self,
+                                 TextView meta, TextView actionPill, String sizeStr, String typeLabel) {
+        LinearLayout actions = column();
+        actions.setPadding(dp(5), dp(5), dp(5), dp(5));
+        PopupWindow popup = chatPopup(actions, 148);
+        File cached = cachedAttachmentFile(file);
+        boolean isCached = cached.isFile() && cached.length() == file.size();
+
+        actions.addView(button(isCached ? "打开文件" : "下载并打开", false, () -> {
+            popup.dismiss();
+            if (isCached) openCachedAttachment(cached, file);
+            else downloadFile(peer, file, true, meta, actionPill, sizeStr, typeLabel);
+        }), new LinearLayout.LayoutParams(-1, -2));
+
+        addSpaced(actions, button("另存为…", false, () -> {
+            popup.dismiss();
+            if (isCached) {
+                chooseSaveLocation(new SavedDocument(cached, file.name(), FileTypeStyle.classify(file.name()).mimeType(), false));
+            } else {
+                downloadFile(peer, file, false, meta, actionPill, sizeStr, typeLabel);
+            }
+        }), 4);
+
+        addSpaced(actions, button("复制文件名", false, () -> {
+            ClipData clip = ClipData.newPlainText("文件名", file.name());
+            getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            if (Build.VERSION.SDK_INT < 33) toast("已复制文件名");
+            popup.dismiss();
+        }), 4);
+
+        if (self && !pendingTexts.containsKey(row.id())) {
+            addSpaced(actions, button("撤回", false, () -> {
+                popup.dismiss();
+                recallMessage(row);
+            }), 4);
+        }
+        showChatPopup(popup, anchor, self ? Gravity.END : Gravity.START);
+    }
+
+    private void openCachedAttachment(File cached, ChatConnection.Attachment file) {
+        try {
+            FileTypeStyle typeStyle = FileTypeStyle.classify(file.name());
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".files", cached);
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, typeStyle.mimeType())
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(viewIntent);
+        } catch (ActivityNotFoundException noApp) {
+            toast("未找到可打开此类文件的应用，请选择保存位置");
+            chooseSaveLocation(new SavedDocument(cached, file.name(), FileTypeStyle.classify(file.name()).mimeType(), false));
+        } catch (IllegalArgumentException error) {
+            toast("无法打开文件 · " + errorText(error));
+        }
+    }
+
     private void downloadFile(Contact conversation, ChatConnection.Attachment file) {
+        downloadFile(conversation, file, false, null, null, "", "");
+    }
+
+    private void downloadFile(Contact conversation, ChatConnection.Attachment file, boolean openAfter,
+                              TextView metaView, TextView actionPill, String sizeStr, String typeLabel) {
         ChatConnection session = connection;
         if (session == null || transferringFile) {
             toast(session == null ? "连接尚未恢复，请稍后重试" : "请等待当前文件传输完成");
@@ -3423,21 +3689,34 @@ public final class MainActivity extends Activity {
             try {
                 staging = File.createTempFile("download-", ".part", getCacheDir());
                 session.downloadAttachment(file, staging, count -> updateTransfer(count, file.size()), cancel::get);
-                SavedDocument document = new SavedDocument(staging, file.name(), "application/octet-stream", true);
+                File cachedTarget = cachedAttachmentFile(file);
+                if (cachedTarget.getParentFile() != null) Files.createDirectories(cachedTarget.getParentFile().toPath());
+                Files.move(staging.toPath(), cachedTarget.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                SavedDocument document = new SavedDocument(cachedTarget, file.name(),
+                        FileTypeStyle.classify(file.name()).mimeType(), false);
                 main.post(() -> {
                     endFileTransfer();
                     Group current = groupDirectory.get(key(conversation.code()));
                     if (conversation.group() && (membership == null || current == null
                             || membership.joinedAfter() != current.joinedAfter())) {
-                        document.source().delete();
+                        deleteCached(cachedTarget);
                         if (!isDestroyed()) toast("该群聊的成员资格已变更");
                         return;
                     }
+                    if (metaView != null && metaView.isAttachedToWindow()) {
+                        metaView.setText(sizeStr + " · 已下载 · 点击打开");
+                    }
+                    if (actionPill != null && actionPill.isAttachedToWindow()) {
+                        actionPill.setText("打开");
+                    }
                     if (isDestroyed() || ownCode == null || !foreground) {
-                        document.source().delete();
                         return;
                     }
-                    chooseSaveLocation(document);
+                    if (openAfter) {
+                        openCachedAttachment(cachedTarget, file);
+                    } else {
+                        chooseSaveLocation(document);
+                    }
                 });
             } catch (IOException | JSONException error) {
                 if (staging != null) staging.delete();
@@ -3838,6 +4117,7 @@ public final class MainActivity extends Activity {
         options.setPadding(0, dp(14), 0, dp(12));
         settingsScroll.addView(options, new ScrollView.LayoutParams(-1, -2));
 
+        // 1. 账号与设备
         LinearLayout identity = new LinearLayout(this);
         identity.setGravity(Gravity.CENTER_VERTICAL);
         identity.setPadding(dp(14), dp(15), dp(14), dp(15));
@@ -3847,92 +4127,130 @@ public final class MainActivity extends Activity {
         TextView displayName = label(username, 17, INK);
         displayName.setTypeface(mediumFont);
         names.addView(displayName);
-        addSpaced(names, label("用户代码  " + ownCode, 13, MUTED), 3);
+        addSpaced(names, label("用户代码  #" + ownCode, 13, MUTED), 3);
+        if (!ownBio.isEmpty()) {
+            TextView bioSummary = label(ownBio, 13, INK);
+            bioSummary.setSingleLine(true);
+            bioSummary.setEllipsize(TextUtils.TruncateAt.END);
+            addSpaced(names, bioSummary, 4);
+        }
         LinearLayout.LayoutParams details = new LinearLayout.LayoutParams(0, -2, 1);
         details.setMarginStart(dp(12));
         identity.addView(names, details);
-        options.addView(identity);
+        addSpaced(options, settingsSection("账号与设备", MUTED), 0);
+        addSpaced(options, identity, 8);
 
-        TextView appearanceTitle = label("外观", 13, MUTED);
-        appearanceTitle.setPadding(dp(4), 0, 0, 0);
-        addSpaced(options, appearanceTitle, 24);
+        if (!lanMode) {
+            LinearLayout accountCard = settingsCard();
+            accountCard.addView(settingsActionRow("编辑个人资料与签名",
+                    ownBio.isEmpty() ? "设置昵称与个性签名，显示在聊天顶栏" : ownBio,
+                    () -> openProfile(ownCode, this::showSettings)));
+            if (recoveryBackupAvailable) {
+                accountCard.addView(settingsDivider());
+                accountCard.addView(settingsActionRow("聊天记录恢复码", "生成或恢复云端加密聊天记录备份", this::showRecoveryBackup));
+            }
+            addSpaced(options, accountCard, 10);
+        }
+
+        // 2. 连接与模式
+        addSpaced(options, settingsSection("连接与模式", MUTED), 20);
+        LinearLayout connectionCard = settingsCard();
+        connectionCard.addView(settingsInfoRow("当前模式", lanMode ? "局域网模式" : "在线模式"));
+        connectionCard.addView(settingsDivider());
+        String endpointText = lanMode
+                ? preferences().getString(PREF_LAN_SERVER, "未设置")
+                : preferences().getString(PREF_SERVER, "默认服务器");
+        connectionCard.addView(settingsInfoRow("服务器地址", endpointText == null || endpointText.isEmpty() ? "默认服务器" : endpointText));
+        connectionCard.addView(settingsDivider());
+        String connStatusText = connection != null ? "已连接" : (connectionStatus.isEmpty() ? "未连接" : connectionStatus);
+        connectionCard.addView(settingsInfoRow("连接状态", connStatusText));
+        addSpaced(options, connectionCard, 8);
+
+        // 3. 聊天与通用
+        addSpaced(options, settingsSection("聊天与通用", MUTED), 20);
         addSpaced(options, themeSlider(), 8);
-
-        TextView motionTitle = label("动效", 13, MUTED);
-        motionTitle.setPadding(dp(4), 0, 0, 0);
-        addSpaced(options, motionTitle, 24);
         addSpaced(options, labeledSlider("新文字淡入",
                 motionSlider(PREF_NEW_TEXT, "fade", new String[]{"fade", "instant"},
-                        new String[]{"淡入", "直接出现"})), 8);
+                        new String[]{"淡入", "直接出现"})), 12);
         addSpaced(options, labeledSlider("消息气泡动画",
                 motionSlider(PREF_BUBBLE, "fly", new String[]{"pop", "morph", "rise", "fly"},
-                        new String[]{"弹出", "变气泡", "上浮", "飞入"})), 16);
+                        new String[]{"弹出", "变气泡", "上浮", "飞入"})), 12);
         addSpaced(options, labeledSlider("聊天区滚动动画",
                 motionSlider(PREF_SCROLL, "smooth", new String[]{"smooth", "jump"},
-                        new String[]{"跟随滑动", "直接跳到"})), 16);
-        Switch caretMotion = new Switch(this);
-        caretMotion.setText("输入光标跟随");
-        caretMotion.setTextSize(16);
-        caretMotion.setTextColor(INK);
-        caretMotion.setChecked(preferences().getBoolean(PREF_CARET, true));
-        caretMotion.setOnCheckedChangeListener((button, checked) -> preferences().edit().putBoolean(PREF_CARET, checked).apply());
-        addSpaced(options, caretMotion, 16);
+                        new String[]{"跟随滑动", "直接跳到"})), 12);
 
-        TextView privacyTitle = label("隐私", 13, MUTED);
-        privacyTitle.setPadding(dp(4), 0, 0, 0);
-        addSpaced(options, privacyTitle, 24);
-        Switch privacy = new Switch(this);
-        privacy.setText("隐私模式（禁止截屏，最近任务不显示内容）");
-        privacy.setTextSize(16);
-        privacy.setTextColor(INK);
-        privacy.setChecked(preferences().getBoolean(PREF_PRIVACY, false));
-        privacy.setOnCheckedChangeListener((button, checked) -> {
-            preferences().edit().putBoolean(PREF_PRIVACY, checked).apply();
-            applyPrivacy(getWindow());
+        LinearLayout behaviorCard = settingsCard();
+        behaviorCard.addView(settingsSwitchRow("输入光标跟随", "非密码框启用平滑光标跟随动画",
+                preferences().getBoolean(PREF_CARET, true),
+                checked -> preferences().edit().putBoolean(PREF_CARET, checked).apply()));
+        behaviorCard.addView(settingsDivider());
+        behaviorCard.addView(settingsSwitchRow("消息系统通知", "收到新消息时推送系统通知提醒",
+                preferences().getBoolean(MessagePushService.ENABLED, false),
+                enabled -> {
+                    preferences().edit().putBoolean(MessagePushService.ENABLED, enabled).apply();
+                    syncNotifications(true);
+                }));
+        behaviorCard.addView(settingsDivider());
+        behaviorCard.addView(settingsSwitchRow("隐私模式（禁止截屏）", "禁止截屏、录屏，最近任务隐藏聊天内容",
+                preferences().getBoolean(PREF_PRIVACY, false),
+                checked -> {
+                    preferences().edit().putBoolean(PREF_PRIVACY, checked).apply();
+                    applyPrivacy(getWindow());
+                }));
+        if (!lanMode && (botSettingsAvailable || botPlatformAvailable)) {
+            behaviorCard.addView(settingsDivider());
+            behaviorCard.addView(settingsActionRow("机器人设置", "配置 AI 助手接入与账号人格", this::showBotSettings));
+        }
+        addSpaced(options, behaviorCard, 12);
+
+        // 4. 存储与缓存
+        addSpaced(options, settingsSection("存储与缓存", MUTED), 20);
+        LinearLayout storageCard = settingsCard();
+        TextView cacheHint = label("正在统计缓存…", 12, MUTED);
+        LinearLayout cacheRow = settingsActionRowWithHint("清理应用缓存", cacheHint, null);
+        Runnable refreshCacheLabel = () -> socialRequests.execute(() -> {
+            long bytes = measureAppCacheBytes();
+            String formatted = android.text.format.Formatter.formatFileSize(MainActivity.this, bytes);
+            main.post(() -> {
+                if (!cacheHint.isAttachedToWindow()) return;
+                cacheHint.setText("已占用 " + formatted + "（仅清理图片、文件与安装包临时缓存）");
+            });
         });
-        addSpaced(options, privacy, 8);
+        cacheRow.setOnClickListener(ignored -> new AlertDialog.Builder(this)
+                .setTitle("清理应用缓存？")
+                .setMessage("仅清除本地缓存的图片、已缓存附件及历史安装包，不会影响消息记录、本地加密钥匙或登录凭据。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认清理", (dialog, which) -> socialRequests.execute(() -> {
+                    int failed = clearAppCacheDirs();
+                    main.post(() -> {
+                        if (isDestroyed()) return;
+                        toast(failed == 0 ? "缓存已清理" : "部分缓存未能删除");
+                        refreshCacheLabel.run();
+                    });
+                }))
+                .show());
+        storageCard.addView(cacheRow);
+        addSpaced(options, storageCard, 8);
+        refreshCacheLabel.run();
 
-        Switch autoReceive = new Switch(this);
-        autoReceive.setText("本账号常用设备免确认直收（文件传输助手自动下载）");
-        autoReceive.setTextSize(15);
-        autoReceive.setTextColor(INK);
-        autoReceive.setChecked(preferences().getBoolean(PREF_AUTO_RECEIVE_OWN_DEVICES, false));
-        autoReceive.setOnCheckedChangeListener((button, checked) ->
-                preferences().edit().putBoolean(PREF_AUTO_RECEIVE_OWN_DEVICES, checked).apply());
-        addSpaced(options, autoReceive, 8);
+        // 5. 关于与更新
+        addSpaced(options, settingsSection("关于与更新", MUTED), 20);
+        LinearLayout aboutCard = settingsCard();
+        aboutCard.addView(settingsInfoRow("当前版本", "v" + BuildConfig.VERSION_NAME));
+        aboutCard.addView(settingsDivider());
+        aboutCard.addView(settingsInfoRow("默认更新源", savedUpdateSource().label()));
+        aboutCard.addView(settingsDivider());
+        aboutCard.addView(settingsActionRow("检查更新", "查看新版本发布说明或切换更新源", this::showUpdates));
+        addSpaced(options, aboutCard, 8);
 
-        TextView notificationTitle = label("通知", 13, MUTED);
-        notificationTitle.setPadding(dp(4), 0, 0, 0);
-        addSpaced(options, notificationTitle, 24);
-        Switch permission = new Switch(this);
-        permission.setText("消息系统通知");
-        permission.setTextSize(16);
-        permission.setTextColor(INK);
-        permission.setMinHeight(dp(60));
-        permission.setPadding(dp(14), dp(8), dp(14), dp(8));
-        permission.setThumbTintList(ColorStateList.valueOf(WHITE));
-        permission.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ACCENT, OUTLINE}));
-        permission.setChecked(preferences().getBoolean(MessagePushService.ENABLED, false));
-        permission.setOnCheckedChangeListener((button, enabled) -> {
-            preferences().edit().putBoolean(MessagePushService.ENABLED, enabled).apply();
-            syncNotifications(true);
-        });
-        permission.setBackground(ripple(card(WHITE, 18), false));
-        addSpaced(options, permission, 8);
-        addSpaced(options, button("检查更新", false, this::showUpdates), 16);
-        addSpaced(options, button("机器人设置", false, this::showBotSettings), 16);
-        addSpaced(options, button("聊天记录恢复码", false, this::showRecoveryBackup), 16);
-        TextView dangerTitle = label("危险操作", 13, DANGER);
-        dangerTitle.setPadding(dp(4), 0, 0, 0);
-        addSpaced(options, dangerTitle, 24);
+        // 6. 危险操作
+        addSpaced(options, settingsSection("危险操作", DANGER), 20);
         LinearLayout dangerZone = column();
         dangerZone.setPadding(dp(14), dp(14), dp(14), dp(14));
         GradientDrawable dangerCard = surface(DANGER_BG, 18);
         dangerCard.setStroke(dp(1), DANGER);
         dangerZone.setBackground(dangerCard);
-        dangerZone.addView(label("退出后会断开当前账号并回到登录页；重置本地加密钥匙仅重建当前账号的本地群聊加密密钥，不删除其他本地数据。", 13, MUTED));
+        dangerZone.addView(label("退出后会断开当前账号并回到登录页；重置本地加密钥匙仅重建当前账号的本地加密密钥，不删除其他本地数据。", 13, MUTED));
         Button resetKeys = button("重置本地加密钥匙", false, () -> new AlertDialog.Builder(this)
                 .setTitle("重置本地加密钥匙？")
                 .setMessage("仅当本机群聊加密钥匙损坏或无法解密时使用。操作会清理当前账号的本地加密钥匙并生成新钥匙，不会删除其他本地文件。")
@@ -3957,6 +4275,163 @@ public final class MainActivity extends Activity {
         enter(options, 12, 0, 260);
     }
 
+    private TextView settingsSection(String titleText, int color) {
+        TextView heading = label(titleText, 13, color);
+        heading.setTypeface(mediumFont);
+        heading.setPadding(dp(4), 0, 0, 0);
+        return heading;
+    }
+
+    private LinearLayout settingsCard() {
+        LinearLayout container = column();
+        container.setBackground(card(WHITE, 18));
+        return container;
+    }
+
+    private View settingsDivider() {
+        View divider = new View(this);
+        divider.setBackgroundColor(OUTLINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        lp.setMarginStart(dp(14));
+        lp.setMarginEnd(dp(14));
+        divider.setLayoutParams(lp);
+        return divider;
+    }
+
+    private LinearLayout settingsInfoRow(String labelText, String valueText) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(50));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        TextView left = label(labelText, 15, INK);
+        row.addView(left, new LinearLayout.LayoutParams(-2, -2));
+        TextView right = label(valueText, 14, MUTED);
+        right.setGravity(Gravity.END);
+        right.setSingleLine(true);
+        right.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, -2, 1);
+        rightLp.setMarginStart(dp(12));
+        row.addView(right, rightLp);
+        return row;
+    }
+
+    private LinearLayout settingsActionRowWithHint(String titleText, TextView subtitleView, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        row.setBackground(ripple(surface(Color.TRANSPARENT, 14), false));
+        LinearLayout texts = column();
+        TextView titleView = label(titleText, 15, INK);
+        titleView.setTypeface(mediumFont);
+        texts.addView(titleView);
+        if (subtitleView != null) {
+            subtitleView.setSingleLine(true);
+            subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+            subLp.topMargin = dp(2);
+            texts.addView(subtitleView, subLp);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView chevron = label("›", 18, MUTED);
+        chevron.setPadding(dp(8), 0, dp(2), 0);
+        row.addView(chevron, new LinearLayout.LayoutParams(-2, -2));
+        if (action != null) row.setOnClickListener(ignored -> action.run());
+        return row;
+    }
+
+    private LinearLayout settingsActionRow(String titleText, String subtitleText, Runnable action) {
+        TextView subtitleView = (subtitleText != null && !subtitleText.isEmpty()) ? label(subtitleText, 12, MUTED) : null;
+        return settingsActionRowWithHint(titleText, subtitleView, action);
+    }
+
+    private LinearLayout settingsSwitchRow(String titleText, String subtitleText, boolean checked,
+                                           java.util.function.Consumer<Boolean> onToggle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout texts = column();
+        TextView titleView = label(titleText, 15, INK);
+        texts.addView(titleView);
+        if (subtitleText != null && !subtitleText.isEmpty()) {
+            TextView sub = label(subtitleText, 12, MUTED);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+            subLp.topMargin = dp(2);
+            texts.addView(sub, subLp);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Switch toggle = new Switch(this);
+        toggle.setThumbTintList(ColorStateList.valueOf(WHITE));
+        toggle.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT, OUTLINE}));
+        toggle.setChecked(checked);
+        toggle.setContentDescription(titleText);
+        toggle.setOnCheckedChangeListener((btn, isChecked) -> onToggle.accept(isChecked));
+        LinearLayout.LayoutParams switchLp = new LinearLayout.LayoutParams(-2, -2);
+        switchLp.setMarginStart(dp(10));
+        row.addView(toggle, switchLp);
+        return row;
+    }
+
+    private long measureAppCacheBytes() {
+        File cache = getCacheDir();
+        long total = 0L;
+        for (String sub : new String[]{"shared-images", "attachments", "updates"}) {
+            total += directorySizeBytes(new File(cache, sub));
+        }
+        File[] files = cache.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && (f.getName().endsWith(".image") || f.getName().endsWith(".part"))) {
+                    total += f.length();
+                }
+            }
+        }
+        return total;
+    }
+
+    private static long directorySizeBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0L;
+        if (dir.isFile()) return dir.length();
+        File[] children = dir.listFiles();
+        if (children == null) return 0L;
+        long total = 0L;
+        for (File child : children) total += directorySizeBytes(child);
+        return total;
+    }
+
+    private int clearAppCacheDirs() {
+        File cache = getCacheDir();
+        int failed = 0;
+        for (String sub : new String[]{"shared-images", "attachments", "updates"}) {
+            failed += deleteTree(new File(cache, sub), false);
+        }
+        File[] files = cache.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && (f.getName().endsWith(".image") || f.getName().endsWith(".part"))) {
+                    failed += deleteCached(f);
+                }
+            }
+        }
+        return failed;
+    }
+
+    private static int deleteTree(File target, boolean removeRoot) {
+        if (target == null || !target.exists()) return 0;
+        int failed = 0;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children == null) return 1;
+            for (File child : children) failed += deleteTree(child, true);
+        }
+        if (removeRoot) failed += deleteCached(target);
+        return failed;
+    }
+
     private void showUpdates() {
         LinearLayout body = socialPage("检查更新", this::showSettings, false);
         body.setPadding(0, dp(14), 0, dp(16));
@@ -3969,9 +4444,18 @@ public final class MainActivity extends Activity {
             toast("请先登录账号");
             return;
         }
+        MlsSessionManager current = mlsSession;
+        String targetIdentity = current != null ? current.leafIdentity() : account;
+        ChatConnection activeSession = connection;
+        boolean needDmTag = e2eeDmTextAvailable && !lanMode;
         socialRequests.execute(() -> {
             try {
-                MlsKeyStore.resetLocalKeysAndRelease(MainActivity.this, account);
+                closeMlsSession();
+                MlsKeyStore.resetLocalKeysAndRelease(MainActivity.this, targetIdentity);
+                if (activeSession != null && connection == activeSession
+                        && (e2eeGroupTextAvailable || e2eeDmTextAvailable)) {
+                    initMlsSessionAsync(activeSession, account, needDmTag ? deviceTag() : "");
+                }
                 main.post(() -> {
                     if (!isDestroyed()) toast("已重置本地加密钥匙，后续可安全重新入组");
                 });
@@ -4426,13 +4910,7 @@ public final class MainActivity extends Activity {
         primaryBtn.setOnClickListener(ignored -> {
             if (busy[0]) return;
             if (verifiedApk[0] != null) {
-                if (!UpdateInstaller.mayInstall(MainActivity.this)) {
-                    statusText.setTextColor(MUTED);
-                    statusText.setText("请先允许本应用安装应用，返回后再点「安装更新」。");
-                    startActivity(UpdateInstaller.permissionIntent(MainActivity.this));
-                    return;
-                }
-                startActivity(UpdateInstaller.installIntent(MainActivity.this, verifiedApk[0]));
+                launchVerifiedApkInstall(verifiedApk[0], statusText);
                 return;
             }
             UpdateController.Available target = currentAvailable[0];
@@ -4470,7 +4948,8 @@ public final class MainActivity extends Activity {
                         mirrorBtn.setEnabled(true);
                         primaryBtn.setText("安装更新");
                         statusText.setTextColor(ACCENT);
-                        statusText.setText("安装包已通过签名校验");
+                        statusText.setText("安装包已通过签名校验，正在启动安装…");
+                        launchVerifiedApkInstall(downloaded, statusText);
                     });
                 } catch (IOException error) {
                     main.post(() -> {
@@ -4514,10 +4993,24 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void launchVerifiedApkInstall(File verifiedApk, TextView statusLabel) {
+        if (verifiedApk == null || !verifiedApk.isFile()) return;
+        if (!UpdateInstaller.mayInstall(MainActivity.this)) {
+            pendingInstallApk = verifiedApk;
+            statusLabel.setTextColor(MUTED);
+            statusLabel.setText("请允许本应用安装更新，授权返回后将自动继续安装。");
+            startActivity(UpdateInstaller.permissionIntent(MainActivity.this));
+            return;
+        }
+        pendingInstallApk = null;
+        startActivity(UpdateInstaller.installIntent(MainActivity.this, verifiedApk));
+    }
+
     private final class UpdateScreen {
         private final LinearLayout body;
         private final Button official;
         private final Button mirror;
+        private final ProgressBar downloadProgress;
         private final TextView status = label("", 14, MUTED);
         private final TextView notesTitle = label("更新说明", 13, MUTED);
         private final TextView notes = label("", 15, INK);
@@ -4531,7 +5024,8 @@ public final class MainActivity extends Activity {
         UpdateScreen(LinearLayout body) {
             this.body = body;
             source = savedUpdateSource();
-            addSpaced(body, label("更新源", 13, MUTED), 0);
+            addSpaced(body, label("当前版本  v" + BuildConfig.VERSION_NAME, 14, INK), 0);
+            addSpaced(body, label("更新源", 13, MUTED), 14);
             LinearLayout choice = new LinearLayout(MainActivity.this);
             official = button(UpdateSource.GITHUB.label(), false, () -> choose(UpdateSource.GITHUB));
             mirror = button(UpdateSource.MIRROR.label(), false, () -> choose(UpdateSource.MIRROR));
@@ -4543,7 +5037,11 @@ public final class MainActivity extends Activity {
             addSpaced(body, label("国内网络打不开 GitHub 时选镜像源。两个源下载后都会用内置公钥验签，签名不对会直接终止。", 13, MUTED), 8);
             action = button("检查更新", true, this::act);
             addSpaced(body, action, 18);
-            addSpaced(body, status, 14);
+            downloadProgress = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            downloadProgress.setMax(100);
+            downloadProgress.setVisibility(View.GONE);
+            addSpaced(body, downloadProgress, 12);
+            addSpaced(body, status, 12);
             addSpaced(body, notesTitle, 18);
             addSpaced(body, notes, 6);
             addSpaced(body, verified, 14);
@@ -4569,6 +5067,7 @@ public final class MainActivity extends Activity {
             available = null;
             apk = null;
             action.setText("检查更新");
+            downloadProgress.setVisibility(View.GONE);
             notesTitle.setVisibility(View.GONE);
             notes.setVisibility(View.GONE);
             verified.setVisibility(View.GONE);
@@ -4606,6 +5105,7 @@ public final class MainActivity extends Activity {
 
         private void check() {
             working("正在检查…");
+            downloadProgress.setVisibility(View.GONE);
             UpdateSource checked = source;
             updateWork.execute(() -> {
                 try {
@@ -4633,33 +5133,41 @@ public final class MainActivity extends Activity {
 
         private void download() {
             working("正在下载 0%");
+            downloadProgress.setProgress(0);
+            downloadProgress.setVisibility(View.VISIBLE);
             UpdateController.Available target = available;
             updateWork.execute(() -> {
                 try {
-                    long total = target.release().size();
+                    long total = Math.max(1L, target.release().size());
                     File verifiedApk = controller().download(target, UpdateInstaller.directory(MainActivity.this), received ->
-                            main.post(() -> { if (busy) status.setText("正在下载 " + (received * 100 / total) + "%"); }));
+                            main.post(() -> {
+                                if (!busy) return;
+                                int pct = (int) Math.min(100L, (received * 100L) / total);
+                                downloadProgress.setProgress(pct);
+                                status.setText(received >= total ? "正在校验签名…" : "正在下载 " + pct + "%");
+                            }));
                     main.post(() -> {
                         if (!body.isAttachedToWindow()) return;
                         apk = verifiedApk;
-                        settle("下载完成", false);
+                        downloadProgress.setProgress(100);
+                        settle("校验通过，正在启动安装…", false);
                         verified.setVisibility(View.VISIBLE);
                         action.setText("安装更新");
+                        launchVerifiedApkInstall(verifiedApk, status);
                     });
                 } catch (IOException error) {
-                    main.post(() -> { if (body.isAttachedToWindow()) settle(String.valueOf(error.getMessage()), true); });
+                    main.post(() -> {
+                        if (body.isAttachedToWindow()) {
+                            downloadProgress.setVisibility(View.GONE);
+                            settle(String.valueOf(error.getMessage()), true);
+                        }
+                    });
                 }
             });
         }
 
         private void install() {
-            if (!UpdateInstaller.mayInstall(MainActivity.this)) {
-                status.setTextColor(MUTED);
-                status.setText("请先允许本应用安装应用，返回后再点「安装更新」。");
-                startActivity(UpdateInstaller.permissionIntent(MainActivity.this));
-                return;
-            }
-            startActivity(UpdateInstaller.installIntent(MainActivity.this, apk));
+            launchVerifiedApkInstall(apk, status);
         }
 
         private UpdateController controller() throws IOException {
@@ -5029,6 +5537,9 @@ public final class MainActivity extends Activity {
     private EditText botField(LinearLayout parent, String name, int inputType) {
         EditText input = field("", inputType);
         input.setId(View.generateViewId());
+        if ((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
+            input.setSingleLine(true);
+        }
         input.setSaveEnabled(false);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         TextView caption = label(name, 14, INK);
@@ -5057,7 +5568,6 @@ public final class MainActivity extends Activity {
     private static final String PREF_SERVER = "server_endpoint";
     /** 隐私模式：禁止截屏、录屏，最近任务里不显示内容。默认关闭，以免挡住用户自己截图。 */
     private static final String PREF_PRIVACY = "privacy_mode";
-    private static final String PREF_AUTO_RECEIVE_OWN_DEVICES = "auto_receive_own_devices";
     private static final String PREF_LAN_SERVER = "lan_server_endpoint";
     private static final String PREF_LAN_DEVICE_SECRET = "lan_device_secret";
     private static final String PREF_UPDATE_SOURCE = "update_source";
@@ -5298,14 +5808,8 @@ public final class MainActivity extends Activity {
         int failed = 0;
         for (File file : cached) {
             String name = file.getName();
-            if (name.equals("shared-images") && file.isDirectory()) {
-                File[] copies = file.listFiles();
-                if (copies == null) {
-                    failed++;
-                    continue;
-                }
-                for (File copy : copies) failed += deleteCached(copy);
-                failed += deleteCached(file);
+            if ((name.equals("shared-images") || name.equals("attachments") || name.equals("updates")) && file.isDirectory()) {
+                failed += deleteTree(file, true);
             } else if (name.endsWith(".image") || (name.endsWith(".part")
                     && (name.startsWith("image-") || name.startsWith("upload-") || name.startsWith("download-")))) {
                 failed += deleteCached(file);
@@ -5393,6 +5897,10 @@ public final class MainActivity extends Activity {
         missingImages.clear();
         thumbnails.evictAll();
         ownCode = null;
+        ownBio = "";
+        bioCache.clear();
+        activeHeaderBio = null;
+        activeHeaderCode = null;
         lanMode = false;
         e2eeGroupTextAvailable = false;
         e2eeDmTextAvailable = false;
@@ -5402,9 +5910,43 @@ public final class MainActivity extends Activity {
     }
 
     private void closeMlsSession() {
-        MlsSessionManager existing = mlsSession;
-        mlsSession = null;
+        MlsSessionManager existing;
+        synchronized (mlsLock) {
+            existing = mlsSession;
+            mlsSession = null;
+            pendingIncomingMls.clear();
+        }
         if (existing != null) existing.close();
+    }
+
+    private void handleReaderMlsPacket(ChatConnection session, JSONObject packet) {
+        if (session == null || packet == null) return;
+        MlsSessionManager mls;
+        MlsSessionManager.FollowUp followUp = null;
+        synchronized (mlsLock) {
+            mls = mlsSession;
+            if (mls == null) {
+                if (pendingIncomingMls.size() < 256) {
+                    pendingIncomingMls.add(packet);
+                }
+                return;
+            }
+        }
+        try {
+            followUp = mls.applyIncomingMlsFrameSync(packet);
+        } catch (IOException | JSONException ignored) {
+            return;
+        }
+        if (followUp != null) {
+            MlsSessionManager.FollowUp action = followUp;
+            socialRequests.execute(() -> {
+                try {
+                    mls.dispatchFollowUp(action, session::request);
+                } catch (IOException | JSONException ignored) {
+                    // Sync retry on next send handles transient MLS control errors.
+                }
+            });
+        }
     }
 
     private String deviceTag() {
@@ -5424,13 +5966,30 @@ public final class MainActivity extends Activity {
         socialRequests.execute(() -> {
             try {
                 MlsSessionManager created = MlsSessionManager.open(MainActivity.this, userCode, deviceTag);
-                if (connection != session || isDestroyed()) {
-                    created.close();
-                    return;
+                List<JSONObject> buffered;
+                MlsSessionManager previous;
+                synchronized (mlsLock) {
+                    if (connection != session || isDestroyed()) {
+                        created.close();
+                        return;
+                    }
+                    previous = mlsSession;
+                    mlsSession = created;
+                    buffered = new ArrayList<>(pendingIncomingMls);
+                    pendingIncomingMls.clear();
                 }
-                closeMlsSession();
-                mlsSession = created;
+                if (previous != null) previous.close();
                 session.send(created.buildPublishKeyPackagePacket());
+                for (JSONObject pkt : buffered) {
+                    try {
+                        MlsSessionManager.FollowUp followUp = created.applyIncomingMlsFrameSync(pkt);
+                        if (followUp != null) {
+                            created.dispatchFollowUp(followUp, session::request);
+                        }
+                    } catch (IOException | JSONException ignored) {
+                        // Best-effort replay of buffered login welcomes.
+                    }
+                }
             } catch (java.security.GeneralSecurityException | IOException | JSONException error) {
                 main.post(() -> {
                     if (!isDestroyed() && connection == session) {
@@ -5505,12 +6064,17 @@ public final class MainActivity extends Activity {
             }
             EditText uriField = field("lanchat://join?v=1&host=...&port=8888&code=...&fp=...",
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-            new AlertDialog.Builder(this)
+            LinearLayout uriWrap = column();
+            uriWrap.setPadding(dp(22), dp(12), dp(22), 0);
+            uriWrap.addView(uriField);
+            AlertDialog pasteDialog = new AlertDialog.Builder(this)
                     .setTitle("粘贴局域网邀请链接")
-                    .setView(uriField)
+                    .setView(uriWrap)
                     .setNegativeButton("取消", null)
                     .setPositiveButton("解析并填入", (d, w) -> applyLanInviteUri(uriField.getText().toString(), hostInput, cells))
-                    .show();
+                    .create();
+            pasteDialog.setOnShowListener(ignored -> requestDialogInputFocus(pasteDialog, uriField));
+            pasteDialog.show();
         });
         addSpaced(form, pasteUri, 10);
 
@@ -5652,6 +6216,14 @@ public final class MainActivity extends Activity {
                 while (true) {
                     JSONObject packet = session.receive();
                     if (session.completeRequest(packet)) continue;
+                    String pktType = packet.optString("type", "");
+                    if ("mls.group.welcome".equals(pktType)
+                            || "mls.group.proposal".equals(pktType)
+                            || "mls.group.commit".equals(pktType)
+                            || "mls.group.rejoin_request".equals(pktType)) {
+                        handleReaderMlsPacket(session, packet);
+                        continue;
+                    }
                     main.post(() -> {
                         if (connection != session) return;
                         try {
@@ -5913,6 +6485,9 @@ public final class MainActivity extends Activity {
         text.setTextSize(16);
         text.setTextColor(INK);
         text.setHintTextColor(PLACEHOLDER);
+        if ((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
+            text.setGravity(Gravity.CENTER_VERTICAL);
+        }
         text.setMinHeight(dp(48));
         text.setPadding(dp(12), dp(8), dp(12), dp(8));
         StateListDrawable shape = new StateListDrawable();
@@ -5968,6 +6543,105 @@ public final class MainActivity extends Activity {
                     .setSystemFallback("sans-serif").setStyle(new FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT)).build();
         } catch (IOException error) {
             throw new IllegalStateException("无法读取内置字体", error);
+        }
+    }
+
+    private static final class InlineTitleRow extends ViewGroup {
+        private final TextView primary;
+        private final TextView secondary;
+        private final int gap;
+
+        InlineTitleRow(TextView primary, TextView secondary, int gap) {
+            super(primary.getContext());
+            this.primary = primary;
+            this.secondary = secondary;
+            this.gap = gap;
+            addView(primary);
+            addView(secondary);
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxWidth = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+                    ? Integer.MAX_VALUE / 2
+                    : MeasureSpec.getSize(widthMeasureSpec);
+            measureChild(secondary, MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.AT_MOST), heightMeasureSpec);
+            int secW = secondary.getMeasuredWidth();
+            int avail = Math.max(0, maxWidth - secW - gap);
+            measureChild(primary, MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST), heightMeasureSpec);
+            int width = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                    ? maxWidth
+                    : Math.min(maxWidth, primary.getMeasuredWidth() + gap + secW);
+            int height = Math.max(primary.getMeasuredHeight(), secondary.getMeasuredHeight());
+            setMeasuredDimension(width, resolveSize(height, heightMeasureSpec));
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int h = b - t;
+            int pW = primary.getMeasuredWidth();
+            int pH = primary.getMeasuredHeight();
+            int pTop = Math.max(0, (h - pH) / 2);
+            primary.layout(0, pTop, pW, pTop + pH);
+
+            int sW = secondary.getMeasuredWidth();
+            int sH = secondary.getMeasuredHeight();
+            int pBase = primary.getBaseline();
+            int sBase = secondary.getBaseline();
+            int sTop = (pBase >= 0 && sBase >= 0) ? (pTop + pBase - sBase) : Math.max(0, (h - sH) / 2);
+            int sLeft = Math.min(r - l - sW, pW + gap);
+            secondary.layout(Math.max(0, sLeft), sTop, Math.max(0, sLeft) + sW, sTop + sH);
+        }
+    }
+
+    private final class FileIconView extends View {
+        private final FileTypeStyle style;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tagPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path docPath = new android.graphics.Path();
+        private final android.graphics.Path cornerPath = new android.graphics.Path();
+
+        FileIconView(Context context, FileTypeStyle style) {
+            super(context);
+            this.style = style;
+            tagPaint.setColor(Color.WHITE);
+            tagPaint.setTextAlign(Paint.Align.CENTER);
+            tagPaint.setTypeface(boldFont);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) return;
+            float r = Math.min(w, h) * 0.14f;
+            float fold = w * 0.30f;
+
+            docPath.reset();
+            docPath.moveTo(r, 0f);
+            docPath.lineTo(w - fold, 0f);
+            docPath.lineTo(w, fold);
+            docPath.lineTo(w, h - r);
+            docPath.quadTo(w, h, w - r, h);
+            docPath.lineTo(r, h);
+            docPath.quadTo(0f, h, 0f, h - r);
+            docPath.lineTo(0f, r);
+            docPath.quadTo(0f, 0f, r, 0f);
+            docPath.close();
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(style.fillColor());
+            canvas.drawPath(docPath, paint);
+
+            cornerPath.reset();
+            cornerPath.moveTo(w - fold, 0f);
+            cornerPath.lineTo(w - fold, fold - r * 0.5f);
+            cornerPath.quadTo(w - fold, fold, w - fold + r * 0.5f, fold);
+            cornerPath.lineTo(w, fold);
+            cornerPath.close();
+            paint.setColor(style.cornerColor());
+            canvas.drawPath(cornerPath, paint);
+
+            float textSize = style.tag().length() > 3 ? w * 0.24f : w * 0.27f;
+            tagPaint.setTextSize(textSize);
+            canvas.drawText(style.tag(), w * 0.5f, h * 0.72f, tagPaint);
         }
     }
 

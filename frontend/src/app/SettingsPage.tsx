@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Bell, Bot, Info, Palette, Shield, Sparkles, UserRound } from 'lucide-react';
 
 import { createCommand } from '../bridge/chatBridge';
-import type { BridgeState, ChatBridgeClient } from '../bridge/types';
-import { accentPresets, saveAppSettings, useAppSettings, type AccentPreset, type AppSettings, type BubbleMotion, type MotionPreference, type NewTextMotion, type ScrollMotion, type SizePreference, type ThemePreference } from '../state/appSettings';
+import type { BridgeState, ChatBridgeClient, CommandResult } from '../bridge/types';
+import { accentPresets, saveAppSettings, useAppSettings, type AccentPreset, type BubbleMotion, type MotionPreference, type NewTextMotion, type ScrollMotion, type SizePreference, type ThemePreference } from '../state/appSettings';
 import { usePrefersReducedMotion } from '../lib/motion';
 import { currentRelease } from '../changelog/releaseNotes';
 import { LChatMark } from '../components/brand/LChatBrand';
@@ -95,7 +95,7 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
       <section data-testid="settings-scroll-container" aria-label={current.label} className="scroll-thin min-w-0 flex-1 overflow-y-auto">
           <div key={category} className="view-enter mx-auto flex w-full max-w-[640px] flex-col gap-6 px-6 py-8">
             <h2 className="text-xl font-semibold tracking-tight">{current.label}</h2>
-            {category === 'account' && <AccountSection state={state} onSignOut={() => {
+            {category === 'account' && <AccountSection bridge={bridge} state={state} onSignOut={() => {
               bridge.dispatch(createCommand('session.disconnect', {}));
               onBack();
             }} />}
@@ -149,7 +149,7 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
                 <p className="px-4 py-4 text-body text-ink-2">桌面通知暂未开放。</p>
               </Group>
             )}
-            {category === 'privacy' && <PrivacySection bridge={bridge} state={state} settings={settings} onUpdate={update} />}
+            {category === 'privacy' && <PrivacySection bridge={bridge} state={state} />}
             {category === 'bot' && state.edition === 'online' && (
               <>
                 <MultiBotSection key={`multi-${state.identity.userCode}`} bridge={bridge} state={state} />
@@ -167,7 +167,7 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
                   </span>
                   {onShowReleaseNotes && <Button variant="secondary" onClick={onShowReleaseNotes}><Sparkles size={16} aria-hidden="true" />版本说明</Button>}
                 </div>
-                <DesktopUpdatePanel edition="online" onUpdateFound={onManualUpdateFound} />
+                <DesktopUpdatePanel edition={state.edition} onUpdateFound={onManualUpdateFound} />
               </Group>
             )}
           </div>
@@ -201,8 +201,48 @@ function Value({ children }: { children: ReactNode }) {
   return <span className="num min-w-0 break-all text-right text-body text-ink-2">{children}</span>;
 }
 
-function AccountSection({ state, onSignOut }: { state: BridgeState; onSignOut: () => void }) {
+function AccountSection({ bridge, state, onSignOut }: { bridge: ChatBridgeClient; state: BridgeState; onSignOut: () => void }) {
   const endpoint = `${state.savedConnection.serverIp || '未设置'}:${state.savedConnection.serverPort || '—'}`;
+  const isOnline = state.edition === 'online';
+  const serverBio = state.identity.bio ?? '';
+  const [bioDraft, setBioDraft] = useState(serverBio);
+  const [bioSaving, setBioSaving] = useState(false);
+  const [bioFeedback, setBioFeedback] = useState('');
+  const [bioError, setBioError] = useState(false);
+  const pendingBioCommand = useRef('');
+  const bioInputId = useId();
+
+  useEffect(() => {
+    setBioDraft(serverBio);
+  }, [serverBio]);
+
+  useEffect(() => bridge.subscribeCommandResult((result: CommandResult) => {
+    if (result.id !== pendingBioCommand.current) return;
+    pendingBioCommand.current = '';
+    setBioSaving(false);
+    if (result.ok) {
+      setBioError(false);
+      setBioFeedback('已保存');
+    } else {
+      setBioError(true);
+      setBioFeedback(result.error?.message ?? '保存失败');
+    }
+  }), [bridge]);
+
+  const saveBio = () => {
+    const trimmed = bioDraft.trim().slice(0, 120);
+    setBioDraft(trimmed);
+    const command = createCommand('profile.save', {
+      displayName: state.identity.displayName,
+      bio: trimmed
+    });
+    pendingBioCommand.current = command.id;
+    setBioSaving(true);
+    setBioError(false);
+    setBioFeedback('');
+    bridge.dispatch(command);
+  };
+
   return <>
     <div className="flex items-center gap-3 rounded-[10px] border border-divider bg-sidebar px-4 py-3.5">
       <Avatar name={state.identity.displayName} seed={state.identity.userCode} size={44} />
@@ -211,6 +251,38 @@ function AccountSection({ state, onSignOut }: { state: BridgeState; onSignOut: (
         <small className="num text-body text-ink-2">#{state.identity.userCode}{state.identity.admin ? ' · 管理员' : ''}</small>
       </span>
     </div>
+    {isOnline && (
+      <Group title="个人资料">
+        <div className="flex flex-col gap-2 px-4 py-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor={bioInputId} className="text-body font-medium text-ink">个性签名</label>
+            <span className="num text-small text-ink-3">{bioDraft.length} / 120</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id={bioInputId}
+              type="text"
+              maxLength={120}
+              value={bioDraft}
+              onChange={(event) => {
+                setBioDraft(event.target.value);
+                if (bioFeedback) setBioFeedback('');
+              }}
+              placeholder="写一句个性签名，展示在聊天顶栏…"
+              className="min-w-0 flex-1 rounded-md border border-control bg-input px-3 py-2 text-body text-ink placeholder:text-ink-3"
+            />
+            <Button variant="secondary" disabled={bioSaving} onClick={saveBio}>
+              {bioSaving ? '保存中…' : '保存'}
+            </Button>
+          </div>
+          {bioFeedback && (
+            <p role={bioError ? 'alert' : 'status'} className={cn('text-small', bioError ? 'text-danger-text' : 'text-ink-2')}>
+              {bioFeedback}
+            </p>
+          )}
+        </div>
+      </Group>
+    )}
     <Group title="连接">
       <Row label="当前身份"><Value>{state.identity.displayName}#{state.identity.userCode}</Value></Row>
       <Row label="连接模式"><Value>{state.edition === 'online' ? '在线' : '局域网'}</Value></Row>
@@ -234,20 +306,12 @@ function AccountSection({ state, onSignOut }: { state: BridgeState; onSignOut: (
   </>;
 }
 
-function PrivacySection({ bridge, state, settings, onUpdate }: {
+function PrivacySection({ bridge, state }: {
   bridge: ChatBridgeClient;
   state: BridgeState;
-  settings: AppSettings;
-  onUpdate: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }) {
   const diagnostics = state.diagnostics;
   return <>
-    <Group title="文件传输助手">
-      <Row label="本账号常用设备免确认直收" hint="开启后，来自当前账号常用设备（含「我的设备 · 文件传输助手」）的新文件将自动下载到本地，仍严格执行加密校验与大小限制。">
-        <Switch label="本账号常用设备免确认直收" checked={settings.autoReceiveOwnDevices}
-          onCheckedChange={(checked) => onUpdate('autoReceiveOwnDevices', checked)} />
-      </Row>
-    </Group>
     <Group title="连接日志">
       <Row label="记录连接日志" hint="仅记录时间、服务器端点、重连次数和 TLS/审批结果；不记录消息内容、证书或私钥。">
         <Switch label="记录连接日志" checked={diagnostics?.enabled === true}

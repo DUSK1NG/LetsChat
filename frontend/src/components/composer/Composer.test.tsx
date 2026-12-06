@@ -321,7 +321,7 @@ describe('Composer', () => {
     expect(card).toHaveTextContent('50.0%');
     expect(card).toHaveTextContent('47.0 KiB / 94.0 KiB');
     expect(card).toHaveTextContent('1 块 / 2 块');
-    expect(card).toHaveTextContent('端到端加密');
+    expect(card).not.toHaveTextContent('端到端加密');
     expect(card.querySelector('.progress-fill')).toHaveStyle({ transform: 'scaleX(0.5)' });
     expect(card.querySelector('.progress-fill')).not.toHaveClass('progress-fill--indeterminate');
     expect(within(card).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Bell, BellOff, Bot, Lock, MonitorSmartphone, ShieldCheck } from 'lucide-react';
+import { Bell, BellOff, Bot, Lock, MonitorSmartphone } from 'lucide-react';
 
 import { Avatar } from '../ui/avatar';
 import { ContextMenu } from '../ui/menu';
@@ -23,7 +23,6 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
   const isSelfDevice = entry.kind === 'dm' && entry.direct.selfDevice === true;
   const isAiBot = entry.kind === 'dm' && !isSelfDevice && !entry.direct.mls
     && (/^bot/i.test(entry.direct.userCode) || /\b(ai|bot)\b|机器人/i.test(entry.direct.displayName));
-  const mls = entry.kind === 'room' ? entry.room.mls : entry.kind === 'group' ? entry.group.mls : entry.kind === 'dm' && entry.direct.mls;
   const secondary = entry.kind === 'room'
     ? `${entry.room.memberCount} 人${entry.room.private ? ' · 私有' : ''}`
     : entry.kind === 'group' ? `${entry.group.memberCount} 人`
@@ -44,11 +43,6 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
             <span role="img" aria-label="私密频道" title="私密频道" className="inline-flex shrink-0 text-warning"><Lock size={14} aria-hidden="true" /></span>
           )}
           <span className="truncate text-[13px] leading-[18px] font-medium text-ink">{entry.title}</span>
-          {mls && (
-            <span title="端到端加密" aria-label={`${entry.title} 端到端加密`} className="inline-flex shrink-0 text-ink-3">
-              <ShieldCheck size={14} aria-hidden="true" />
-            </span>
-          )}
           {isAiBot && (
             <span title="AI 对话 · 非加密" aria-label={`${entry.title} AI 对话`} className="inline-flex shrink-0 text-ink-3">
               <Bot size={14} aria-hidden="true" />

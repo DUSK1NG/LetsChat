@@ -190,20 +190,26 @@ describe('MessageBubble', () => {
     expect(screen.queryByText('Bob')).not.toBeInTheDocument();
   });
 
-  it('dispatches a download command for an available attachment', () => {
+  it('renders standalone bubble-free typed file cards without E2EE text and dispatches download', () => {
     const bridge = createFakeBridge(state);
     const attachmentMessage: MessageItemData = {
       ...peerMessage,
+      content: '',
       messageId: 'm-file',
-      attachment: { attachmentId: 'att-1', fileName: 'design.pdf', logicalSize: 3 * 1024 * 1024, status: 'available', receivedChunks: 3, totalChunks: 3 }
+      attachment: { attachmentId: 'att-1', fileName: 'LetsChat-2.0-挑战杯答辩版.pptx', logicalSize: 3 * 1024 * 1024, status: 'available', receivedChunks: 3, totalChunks: 3 }
     };
     render(<MessageBubble message={attachmentMessage} bridge={bridge} />);
 
     const card = screen.getByTestId('message-attachment-att-1');
-    expect(card).toHaveTextContent('design.pdf');
+    expect(card).toHaveTextContent('LetsChat-2.0-挑战杯答辩版.pptx');
     expect(card).toHaveTextContent('3.0 MiB');
-    expect(card).toHaveTextContent('端到端加密');
-    const download = screen.getByRole('button', { name: '下载 design.pdf' });
+    expect(card).not.toHaveTextContent('端到端加密');
+    expect(card.closest('.cirrus-bubble')).toBeNull();
+    expect(card.closest('.message-bubble')).toBeNull();
+    expect(screen.getByTestId('message-m-file').querySelector('.cirrus-bubble')).toBeNull();
+    expect(card.querySelector('[data-file-type="ppt"]')).not.toBeNull();
+    expect(card.querySelector('[data-file-type="ppt"] svg')).not.toBeNull();
+    const download = screen.getByRole('button', { name: '下载 LetsChat-2.0-挑战杯答辩版.pptx' });
     expect(download).toBeEnabled();
     fireEvent.click(download);
     expect(bridge.commands[0]).toMatchObject({ type: 'attachment.download', payload: { attachmentId: 'att-1', chunkIndex: 0 } });
@@ -211,12 +217,14 @@ describe('MessageBubble', () => {
 
   it('marks expired attachments and explains the expiry', () => {
     const expiredMessage: MessageItemData = {
-      ...peerMessage, messageId: 'm-expired',
+      ...peerMessage, content: '[文件] notes.txt', messageId: 'm-expired',
       attachment: { attachmentId: 'att-2', fileName: 'notes.txt', logicalSize: 1024, status: 'expired' }
     };
     render(<MessageBubble message={expiredMessage} bridge={createFakeBridge(state)} />);
 
-    expect(screen.getByTestId('message-attachment-att-2')).toHaveClass('message-attachment--expired');
+    const card = screen.getByTestId('message-attachment-att-2');
+    expect(card).toHaveClass('message-attachment--expired');
+    expect(card.closest('.cirrus-bubble')).toBeNull();
     expect(screen.getByText('文件已过期（超过 24 小时），请让发送者重新发送')).toBeInTheDocument();
   });
 

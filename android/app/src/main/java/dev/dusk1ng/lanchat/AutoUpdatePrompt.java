@@ -42,10 +42,18 @@ final class AutoUpdatePrompt {
         synchronized (this) {
             lastCheckAtMs = nowMs;
         }
+        UpdateSource fallback = source == UpdateSource.GITHUB ? UpdateSource.MIRROR : UpdateSource.GITHUB;
+        UpdateController.Available found = tryCheck(controller, source);
+        if (found == null) {
+            found = tryCheck(controller, fallback);
+        }
+        if (found == null) return null;
+        return shouldPrompt(found.release().version(), false) ? found : null;
+    }
+
+    private static UpdateController.Available tryCheck(UpdateController controller, UpdateSource source) {
         try {
-            UpdateController.Available found = controller.check(source);
-            if (found == null) return null;
-            return shouldPrompt(found.release().version(), false) ? found : null;
+            return controller.check(source);
         } catch (IOException | RuntimeException ignored) {
             return null;
         }

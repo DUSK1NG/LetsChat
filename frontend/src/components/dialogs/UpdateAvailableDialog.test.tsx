@@ -187,4 +187,45 @@ describe('UpdateAvailableDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '下载新版便携 ZIP' }));
     await waitFor(() => expect(harness.api.openZip).toHaveBeenCalledWith('https://example.test/LetsChat-Windows-x64.zip'));
   });
+
+  it('retries source recheck instead of downloading when switching source fails', async () => {
+    const harness = createApi();
+    const onSourceChange = vi.fn();
+    const onRecheckSource = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('镜像超时'))
+      .mockResolvedValueOnce(createUpdate({ source: 'mirror' }));
+
+    const { rerender } = render(
+      <UpdateAvailableDialog
+        open
+        update={createUpdate({ source: 'github' })}
+        currentVersion="2.0.1"
+        source="github"
+        onSourceChange={onSourceChange}
+        onRecheckSource={onRecheckSource}
+        onDismiss={vi.fn()}
+        api={harness.api}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '国内镜像源' }));
+    rerender(
+      <UpdateAvailableDialog
+        open
+        update={createUpdate({ source: 'github' })}
+        currentVersion="2.0.1"
+        source="mirror"
+        onSourceChange={onSourceChange}
+        onRecheckSource={onRecheckSource}
+        onDismiss={vi.fn()}
+        api={harness.api}
+      />
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('镜像超时');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onRecheckSource).toHaveBeenCalledTimes(2));
+    expect(harness.api.download).not.toHaveBeenCalled();
+  });
 });
