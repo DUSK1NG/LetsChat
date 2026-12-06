@@ -30,6 +30,9 @@
 
 ## 发布
 
+- [版本说明 v2.0.4](release-notes/v2.0.4.md)
+- [版本说明 v2.0.3](release-notes/v2.0.3.md)
+- [版本说明 v2.0.2](release-notes/v2.0.2.md)
 - [版本说明 v2.0.1](release-notes/v2.0.1.md)
 - [版本说明 v2.0.0](release-notes/v2.0.0.md)
 - [版本说明 v1.3.0](release-notes/v1.3.0.md)
