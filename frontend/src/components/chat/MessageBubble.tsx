@@ -145,7 +145,13 @@ export const MessageBubble = memo(function MessageBubble({
     const unsubscribe = bridge.subscribeCommandResult((result) => {
       if (result.id !== command.id || pendingRef.current !== command.id) return;
       clearPending();
-      setFeedback(result.ok ? { status: 'success', message: `${label}完成。` } : { status: 'error', message: result.error?.message ?? `${label}失败。` });
+      if (result.ok) {
+        setFeedback(type === 'message.retry'
+          ? { status: 'idle', message: '' }
+          : { status: 'success', message: `${label}完成。` });
+        return;
+      }
+      setFeedback({ status: 'error', message: result.error?.message ?? `${label}失败。` });
     });
     unsubscribeRef.current = unsubscribe;
     timeoutRef.current = window.setTimeout(() => {

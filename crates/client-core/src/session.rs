@@ -60,6 +60,29 @@ impl Session {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) fn fake(capabilities: Vec<String>) -> (Self, mpsc::Receiver<Message>) {
+        let (sender, receiver) = mpsc::channel(32);
+        let (_epoch_tx, epoch) = watch::channel(None);
+        let connection = Network {
+            generation: Uuid::new_v4(),
+            crypto: Arc::new(Mutex::new(None)),
+            transfer: Arc::new(tokio::sync::Mutex::new(())),
+            sender,
+            epoch,
+            requests: Arc::new(Mutex::new(HashMap::new())),
+        };
+        (
+            Self {
+                connection,
+                shutdown: Arc::new(Mutex::new(None)),
+                task: Arc::new(tokio::sync::Mutex::new(None)),
+                capabilities,
+            },
+            receiver,
+        )
+    }
 }
 
 #[derive(Clone)]

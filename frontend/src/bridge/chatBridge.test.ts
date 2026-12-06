@@ -12,7 +12,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   }
 }));
 
-import { createDesktopBridge } from './chatBridge';
+import { createCommand, createDesktopBridge } from './chatBridge';
 import type { BridgeState } from './types';
 
 const state: BridgeState = {
@@ -84,5 +84,15 @@ describe('createDesktopBridge', () => {
     await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({
       id: 'web-1', ok: false, error: expect.objectContaining({ message: expect.stringContaining('invalid payload') })
     })));
+  });
+
+  it('generates canonical lowercase UUID v4 command IDs for server message_id compatibility', () => {
+    const first = createCommand('chat.sendGroup', { groupId: 'g-1', content: 'hello' });
+    const second = createCommand('chat.sendGroup', { groupId: 'g-1', content: 'hello' });
+    const canonicalUuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+    expect(first.id).toMatch(canonicalUuidV4);
+    expect(second.id).toMatch(canonicalUuidV4);
+    expect(first.id).not.toBe(second.id);
   });
 });

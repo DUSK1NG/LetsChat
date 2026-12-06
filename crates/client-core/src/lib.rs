@@ -175,6 +175,15 @@ fn read_optional_secret(path: &Path) -> Option<String> {
 }
 
 #[cfg(feature = "desktop")]
+fn canonical_uuid_or_new(id: &str) -> String {
+    if Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id) {
+        id.to_owned()
+    } else {
+        Uuid::new_v4().to_string()
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn probe_local_host_port_busy() -> bool {
     match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 8888)) {
         Ok(listener) => {
@@ -690,7 +699,9 @@ impl Client {
                         &target_members,
                     ))
                     .await?;
-                    let message_id = if lan_chat_protocol::is_valid_client_message_id(id) {
+                    let message_id = if kind == "chat.sendGroup" {
+                        canonical_uuid_or_new(id)
+                    } else if lan_chat_protocol::is_valid_client_message_id(id) {
                         id.to_owned()
                     } else {
                         Uuid::new_v4().to_string()
@@ -741,7 +752,9 @@ impl Client {
                     );
                     "group_send"
                 };
-                let message_id = if lan_chat_protocol::is_valid_client_message_id(id) {
+                let message_id = if kind == "chat.sendGroup" {
+                    canonical_uuid_or_new(id)
+                } else if lan_chat_protocol::is_valid_client_message_id(id) {
                     id.to_owned()
                 } else {
                     Uuid::new_v4().to_string()
@@ -870,11 +883,20 @@ impl Client {
                     );
                     self.validate_online_scope(&payload.target_user_code, &payload.group_id)?;
                     if let Some(path) = self.choose(Pick::Image).await?.into_iter().next() {
+                        let image_message_id = if payload.group_id.is_empty() {
+                            if lan_chat_protocol::is_valid_client_message_id(id) {
+                                id.to_owned()
+                            } else {
+                                Uuid::new_v4().to_string()
+                            }
+                        } else {
+                            canonical_uuid_or_new(id)
+                        };
                         self.upload_image(
                             &session.connection,
                             &payload.target_user_code,
                             &payload.group_id,
-                            id,
+                            &image_message_id,
                             &path,
                         )
                         .await?;
@@ -2747,6 +2769,82 @@ mod tests {
         dispatch(&client, "to-lan", "session.setMode", json!({"mode":"lan"})).await;
         assert_eq!(client.state()["edition"], json!("lan"));
 
+        fs::remove_dir_all(dir).expect("清理临时目录");
+    }
+
+    #[tokio::test]
+    async fn group_send_normalizes_non_uuid_command_id_and_preserves_canonical_uuid() {
+        let (client, ui, dir) = client(Edition::Online);
+        let (session, mut wire_rx) = session::Session::fake(vec![
+            lan_chat_protocol::ONLINE_ACCOUNTS.into(),
+            lan_chat_protocol::ONLINE_GROUPS.into(),
+        ]);
+        {
+            let mut state = client.state.lock().expect("client state");
+            state.phase = "connected";
+            state.generation = Some(session.connection.generation);
+            state.identity.username = "dusk".into();
+            state.identity.user_code = "001".into();
+            state.session = Some(session);
+            state.groups.insert(
+                "group-1".into(),
+                lan_chat_protocol::OnlineGroup {
+                    id: "group-1".into(),
+                    name: "game".into(),
+                    member_count: 2,
+                    ..Default::default()
+                },
+            );
+        }
+
+        // Legacy non-UUID command ID (e.g. `web-...`) must still send a canonical lowercase UUID
+        // so pre-v2.0 servers enforcing `Uuid::parse_str` accept the group message.
+        dispatch(
+            &client,
+            "web-1796530143623-deadbeef",
+            "chat.sendGroup",
+            json!({"groupId": "group-1", "content": "lets go"}),
+        )
+        .await;
+        let first_wire = wire_rx.try_recv().expect("first group_send wire message");
+        assert_eq!(first_wire.kind, "group_send");
+        assert_eq!(first_wire.group_id, "group-1");
+        let parsed_first = Uuid::parse_str(&first_wire.message_id)
+            .expect("group_send message_id must be a canonical lowercase UUID");
+        assert_eq!(parsed_first.to_string(), first_wire.message_id);
+
+        // Retry must reuse the exact same canonical UUID stored in outgoing state.
+        dispatch(
+            &client,
+            "retry-1",
+            "message.retry",
+            json!({"messageId": first_wire.message_id}),
+        )
+        .await;
+        let retried = wire_rx.try_recv().expect("retried group_send wire message");
+        assert_eq!(retried.kind, "group_send");
+        assert_eq!(retried.message_id, first_wire.message_id);
+
+        // Already-canonical UUID command ID must be preserved verbatim for optimistic UI dedup.
+        let canonical = Uuid::new_v4().to_string();
+        dispatch(
+            &client,
+            &canonical,
+            "chat.sendGroup",
+            json!({"groupId": "group-1", "content": "111"}),
+        )
+        .await;
+        let second_wire = wire_rx.try_recv().expect("second group_send wire message");
+        assert_eq!(second_wire.kind, "group_send");
+        assert_eq!(second_wire.message_id, canonical);
+
+        assert!(
+            ui.0.lock()
+                .expect("events")
+                .iter()
+                .all(|(event, payload)| event != "chat:result" || payload["ok"] == true),
+            "all dispatched commands should succeed"
+        );
         fs::remove_dir_all(dir).expect("清理临时目录");
     }
 }
