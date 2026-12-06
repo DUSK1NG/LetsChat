@@ -69,7 +69,7 @@ export function UploadCard({ commandId, upload, onRemove, onRetry }: { commandId
             </span>
           )}
           <span className={cn('num text-small', upload.phase === 'resuming' ? 'text-warning' : 'text-ink-2')}>
-            {upload.phase === 'resuming' ? `连接中断，已保存 ${upload.receivedChunks} 块` : `${upload.receivedChunks} 块`}{totalChunks ? ` / ${totalChunks} 块` : ''}{!upload.fileName && ' · 端到端加密'}
+            {upload.phase === 'resuming' ? `连接中断，已保存 ${upload.receivedChunks} 块` : `${upload.receivedChunks} 块`}{totalChunks ? ` / ${totalChunks} 块` : ''}
           </span>
           <div role="progressbar" aria-label={`附件上传进度 ${commandId}`} aria-valuemin={0} aria-valuemax={totalChunks ?? 0}
             aria-valuenow={upload.receivedChunks} aria-valuetext={percent} className="mt-1 h-1 overflow-hidden rounded-full bg-hover">

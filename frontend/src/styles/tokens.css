@@ -59,6 +59,32 @@
   --warning: #D9A441;
   --muted-badge: #3a3a3a;
 
+  /* 独立文件类型卡片图标色板 */
+  --file-ppt: #EA580C;
+  --file-ppt-corner: #FDBA74;
+  --file-word: #2563EB;
+  --file-word-corner: #93C5FD;
+  --file-excel: #16A34A;
+  --file-excel-corner: #86EFAC;
+  --file-pdf: #DC2626;
+  --file-pdf-corner: #FCA5A5;
+  --file-archive: #D97706;
+  --file-archive-corner: #FCD34D;
+  --file-video: #7C3AED;
+  --file-video-corner: #C4B5FD;
+  --file-audio: #0D9488;
+  --file-audio-corner: #5EEAD4;
+  --file-image: #0284C7;
+  --file-image-corner: #7DD3FC;
+  --file-code: #4F46E5;
+  --file-code-corner: #A5B4FC;
+  --file-text: #475569;
+  --file-text-corner: #CBD5E1;
+  --file-installer: #059669;
+  --file-installer-corner: #6EE7B7;
+  --file-unknown: #64748B;
+  --file-unknown-corner: #CBD5E1;
+
   /* 线 */
   --divider: rgba(255, 255, 255, 0.09);
   --border-control: rgba(255, 255, 255, 0.14);

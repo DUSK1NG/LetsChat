@@ -1,14 +1,14 @@
 import { useEffect } from 'react';
 import { ease, scaled } from './motion';
 
-type TextField = HTMLInputElement | HTMLTextAreaElement;
-const inputTypes = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
+type TextField = HTMLTextAreaElement;
 const graphemes = new Intl.Segmenter();
 const easing = 'cubic-bezier(' + ease.join(',') + ')';
 const textProperties = [
   'font-family', 'font-size', 'font-weight', 'font-style', 'font-size-adjust', 'font-kerning',
   'font-feature-settings', 'font-variation-settings', 'letter-spacing', 'word-spacing',
-  'text-align', 'text-indent', 'text-transform', 'direction', 'tab-size', 'padding'
+  'text-align', 'text-indent', 'text-transform', 'direction', 'tab-size',
+  'padding-top', 'padding-right', 'padding-bottom', 'padding-left'
 ];
 
 function textRange(mirror: HTMLElement, start: number, end = start) {
@@ -95,8 +95,7 @@ function animateEdit(mirror: HTMLElement, exits: HTMLElement, previous: string, 
 }
 
 function activeField(node: EventTarget | null): node is TextField {
-  return (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && inputTypes.has(node.type)))
-    && !node.readOnly && !node.disabled;
+  return node instanceof HTMLTextAreaElement && node.dataset.inputMotion === 'true' && !node.readOnly && !node.disabled;
 }
 
 function motionForField(field: TextField, animateText: boolean, animateCaret: boolean) {
@@ -112,16 +111,25 @@ function motionForField(field: TextField, animateText: boolean, animateCaret: bo
 
   const style = getComputedStyle(field);
   const color = style.color;
+  const isTransparent = (value: string) => {
+    if (!value || value === 'transparent') return true;
+    const channels = value.match(/[\d.]+/g);
+    return channels?.length === 4 && Number(channels[3]) === 0;
+  };
   const caretColor = style.caretColor;
+  const resolvedCaret = (caretColor === 'auto' || isTransparent(caretColor))
+    ? (isTransparent(color) ? 'currentColor' : color)
+    : caretColor;
   const inlineColor = field.style.getPropertyValue('color');
   const inlineColorPriority = field.style.getPropertyPriority('color');
   const inlineCaret = field.style.getPropertyValue('caret-color');
   const inlineCaretPriority = field.style.getPropertyPriority('caret-color');
   mirror.style.color = color;
-  caret.style.backgroundColor = caretColor === 'auto' ? color : caretColor;
+  caret.style.backgroundColor = resolvedCaret;
 
   let frame = 0;
   let inView = true;
+  let composing = false;
   let canPaint = false;
   let hasCaret = false;
   let textPainted = false;
@@ -160,28 +168,28 @@ function motionForField(field: TextField, animateText: boolean, animateCaret: bo
   };
 
   const update = (play: boolean) => {
-    const multiline = field instanceof HTMLTextAreaElement;
     const { clientWidth, clientHeight, clientLeft, clientTop, scrollLeft, scrollTop, selectionStart, selectionEnd } = field;
     const bounds = field.getBoundingClientRect();
-    canPaint = field.matches(':focus') && clientWidth > 0 && inView && selectionStart === selectionEnd;
+    canPaint = !composing && field.matches(':focus') && clientWidth > 0 && inView && selectionStart === selectionEnd;
     hasCaret = false;
     if (!canPaint) {
+      caretPlaced = false;
       repaint();
       mirror.textContent = '';
       exits.replaceChildren();
-      previous = field.type === 'password' ? '•'.repeat(field.value.length) : field.value;
+      previous = field.value;
       return;
     }
-    const value = field.type === 'password' ? '•'.repeat(field.value.length) : field.value;
+    const value = field.value;
     const index = selectionStart ?? value.length;
     const x = bounds.left + clientLeft;
     const y = bounds.top + clientTop;
     Object.assign(overlay.style, { left: x + 'px', top: y + 'px', width: clientWidth + 'px', height: clientHeight + 'px' });
     for (const property of textProperties) mirror.style.setProperty(property, style.getPropertyValue(property));
+    mirror.style.boxSizing = 'border-box';
     mirror.style.width = clientWidth + 'px';
-    mirror.style.whiteSpace = multiline && field.wrap !== 'off' ? 'pre-wrap' : 'pre';
-    mirror.style.lineHeight = multiline ? style.lineHeight
-      : clientHeight - parseFloat(style.paddingTop || '0') - parseFloat(style.paddingBottom || '0') + 'px';
+    mirror.style.whiteSpace = field.wrap !== 'off' ? 'pre-wrap' : 'pre';
+    mirror.style.lineHeight = style.lineHeight;
     overlay.style.setProperty('--input-motion-offset', 'translate(' + -scrollLeft + 'px, ' + -scrollTop + 'px)');
     if (!mirror.firstChild) mirror.textContent = previous + '\u200b';
     if (value !== previous) {
@@ -224,7 +232,16 @@ function motionForField(field: TextField, animateText: boolean, animateCaret: bo
 
   const events = new AbortController();
   const signal = events.signal;
-  for (const event of ['input', 'selectionchange', 'select', 'keyup', 'click', 'scroll', 'compositionend']) field.addEventListener(event, schedule, { signal });
+  for (const event of ['input', 'selectionchange', 'select', 'keyup', 'click', 'scroll']) field.addEventListener(event, schedule, { signal });
+  field.addEventListener('compositionstart', () => {
+    composing = true;
+    update(false);
+  }, { signal });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    previous = field.value;
+    update(false);
+  }, { signal });
   document.addEventListener('selectionchange', () => {
     if (document.activeElement === field) schedule();
   }, { signal });
@@ -246,7 +263,7 @@ function motionForField(field: TextField, animateText: boolean, animateCaret: bo
   resize?.observe(field);
   visibility?.observe(field);
   mutations.observe(field, { attributes: true, attributeFilter: ['value'], subtree: true, characterData: true, childList: true });
-  previous = field.type === 'password' ? '•'.repeat(field.value.length) : field.value;
+  previous = field.value;
   update(false);
 
   return () => {

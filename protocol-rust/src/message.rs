@@ -21,6 +21,8 @@ pub struct OnlineUser {
     pub bot_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bot_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bio: String,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

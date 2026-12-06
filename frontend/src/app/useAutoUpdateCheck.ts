@@ -47,6 +47,7 @@ export function useAutoUpdateCheck(source: UpdateSource) {
   const lastCheckAtRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
+  const needsOnlineRetryRef = useRef<boolean>(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -59,15 +60,28 @@ export function useAutoUpdateCheck(source: UpdateSource) {
     if (!api || inFlightRef.current) return;
     inFlightRef.current = true;
     lastCheckAtRef.current = Date.now();
+    const primary = sourceRef.current;
+    const fallback: UpdateSource = primary === 'github' ? 'mirror' : 'github';
+    let found: DesktopUpdate | null = null;
+    let succeeded = false;
     try {
-      const found = await api.check(sourceRef.current);
-      if (!mountedRef.current || !found) return;
+      try {
+        found = await api.check(primary);
+        succeeded = true;
+      } catch {
+        try {
+          found = await api.check(fallback);
+          succeeded = true;
+        } catch {
+          // Automatic checks stay completely silent on offline/timeout/signature errors.
+        }
+      }
+      needsOnlineRetryRef.current = !succeeded;
+      if (!succeeded || !mountedRef.current || !found) return;
       const dismissed = dismissedVersionRef.current;
       if (dismissed && compareVersions(found.version, dismissed) <= 0) return;
       setAvailable(found);
       setOpen(true);
-    } catch {
-      // Automatic checks stay completely silent on offline/timeout/signature errors.
     } finally {
       inFlightRef.current = false;
     }
@@ -92,13 +106,21 @@ export function useAutoUpdateCheck(source: UpdateSource) {
       }
     };
 
+    const checkOnOnline = () => {
+      if (needsOnlineRetryRef.current) {
+        void runSilentCheck();
+      }
+    };
+
     document.addEventListener('visibilitychange', checkOnResume);
     window.addEventListener('focus', checkOnResume);
+    window.addEventListener('online', checkOnOnline);
     return () => {
       window.clearTimeout(startupTimer);
       window.clearInterval(periodicTimer);
       document.removeEventListener('visibilitychange', checkOnResume);
       window.removeEventListener('focus', checkOnResume);
+      window.removeEventListener('online', checkOnOnline);
     };
   }, [api, runSilentCheck]);
 

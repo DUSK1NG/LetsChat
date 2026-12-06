@@ -88,4 +88,35 @@ public class AutoUpdatePromptTest {
         assertNotNull(higher);
         assertEquals("2.0.3", higher.release().version());
     }
+
+    @Test
+    public void silentCheckFallsBackBetweenGithubAndMirrorWhenPrimaryFails() throws Exception {
+        String json = new JSONObject()
+                .put("version", "2.0.4")
+                .put("notes", "自动切换更新源")
+                .put("platforms", new JSONObject().put("android-arm64", new JSONObject()
+                        .put("url", OFFICIAL)
+                        .put("mirror_url", MIRRORED)
+                        .put("signature", MinisignVectors.PAYLOAD_SIGNATURE)
+                        .put("size", 5000)))
+                .toString();
+        URI mirrorChannel = UpdateMirror.manifestEndpoint(UpdateSource.MIRROR, CHANNEL, UpdateMirror.Prefix.of(null));
+
+        // Primary GitHub fails -> falls back silently to Mirror.
+        served.clear();
+        served.put(mirrorChannel, json.getBytes(StandardCharsets.UTF_8));
+        UpdateController controller = new UpdateController(http, MinisignVectors.PUBLIC_KEY, "2.0.1", null);
+        AutoUpdatePrompt prompt = new AutoUpdatePrompt();
+        UpdateController.Available fromMirror = prompt.checkSilent(controller, UpdateSource.GITHUB, 1_000L);
+        assertNotNull(fromMirror);
+        assertEquals(UpdateSource.MIRROR, fromMirror.source());
+
+        // Primary Mirror fails -> falls back silently to GitHub.
+        served.clear();
+        served.put(CHANNEL, json.getBytes(StandardCharsets.UTF_8));
+        AutoUpdatePrompt second = new AutoUpdatePrompt();
+        UpdateController.Available fromGithub = second.checkSilent(controller, UpdateSource.MIRROR, 1_000L);
+        assertNotNull(fromGithub);
+        assertEquals(UpdateSource.GITHUB, fromGithub.source());
+    }
 }

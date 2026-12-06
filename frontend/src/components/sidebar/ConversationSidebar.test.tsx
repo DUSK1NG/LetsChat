@@ -60,10 +60,10 @@ describe('ConversationSidebar', () => {
     expect(buildEntries(sidebarState, 'all', 'stu').map((entry) => entry.key)).toEqual(['room:study']);
   });
 
-  it('marks mls rooms with the e2ee lock badge', () => {
+  it('does not render redundant e2ee badges on mls rooms', () => {
     renderSidebar();
 
-    expect(screen.getByLabelText('lobby 端到端加密')).toBeInTheDocument();
+    expect(screen.queryByLabelText('lobby 端到端加密')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('study 端到端加密')).not.toBeInTheDocument();
   });
 
@@ -134,7 +134,7 @@ describe('ConversationSidebar', () => {
     renderSidebar(richState, { filter: 'all' });
     expect(screen.getByRole('img', { name: '我的设备' })).toBeInTheDocument();
     expect(screen.getByText('跨设备传文件与备忘')).toBeInTheDocument();
-    expect(screen.getByLabelText('Bob 端到端加密')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Bob 端到端加密')).not.toBeInTheDocument();
     expect(screen.getByLabelText('小鲸鱼 AI 对话')).toBeInTheDocument();
     expect(screen.queryByLabelText('小鲸鱼 端到端加密')).not.toBeInTheDocument();
   });

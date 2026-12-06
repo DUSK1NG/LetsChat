@@ -56,6 +56,8 @@ pub struct Conversation {
     pub is_bot: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub bot_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bio: String,
 }
 
 impl Conversation {
@@ -67,6 +69,7 @@ impl Conversation {
             user_code: String::new(),
             is_bot: false,
             bot_type: String::new(),
+            bio: String::new(),
         }
     }
 
@@ -78,6 +81,7 @@ impl Conversation {
             user_code: code.into(),
             is_bot: false,
             bot_type: String::new(),
+            bio: String::new(),
         }
     }
 
@@ -89,6 +93,7 @@ impl Conversation {
             user_code: code.into(),
             is_bot,
             bot_type: bot_type.into(),
+            bio: String::new(),
         }
     }
 
@@ -100,6 +105,7 @@ impl Conversation {
             user_code: String::new(),
             is_bot: false,
             bot_type: String::new(),
+            bio: String::new(),
         }
     }
 
@@ -190,6 +196,7 @@ pub struct State {
     pub last_error: Option<Value>,
     pub reconnect: u32,
     pub identity: Message,
+    pub self_bio: String,
     pub active: Option<Conversation>,
     pub rooms: Vec<RoomInfo>,
     /// 已加载的频道目录条数，同时作为下一页请求的 `rooms_offset`。
@@ -245,6 +252,7 @@ impl State {
             last_error: None,
             reconnect: 0,
             identity: Message::default(),
+            self_bio: String::new(),
             active: (edition == Edition::Lan).then(|| Conversation::room("lobby")),
             rooms: Vec::new(),
             rooms_offset: 0,
@@ -415,6 +423,9 @@ impl State {
                 "unreadCount": self.unread.get(&item.key()).copied().unwrap_or(0),
                 "mls": e2ee_dm_text && !item_is_bot,
             });
+            if !item.bio.is_empty() {
+                entry["bio"] = json!(item.bio);
+            }
             if item_is_bot {
                 entry["isBot"] = json!(true);
                 if !item.bot_type.is_empty() {
@@ -433,9 +444,13 @@ impl State {
             "mls": e2ee_group_text
         })).collect();
         let profile = |member: &OnlineProfile| {
-            json!({
+            let mut value = json!({
                 "displayName":member.display_name,"userCode":member.user_code,"role":member.role,"friendship":member.friendship,
-            })
+            });
+            if !member.bio.is_empty() {
+                value["bio"] = json!(member.bio);
+            }
+            value
         };
         let mut approvals = self.approvals.values().collect::<Vec<_>>();
         approvals.sort_by(|left, right| {
@@ -501,6 +516,19 @@ impl State {
                 if e2ee_dm_text && (is_self || !active_is_bot) {
                     active_val["mls"] = json!(true);
                 }
+                let bio = if !active.bio.is_empty() {
+                    active.bio.as_str()
+                } else if let Some(b) = direct_item.map(|c| c.bio.as_str()).filter(|s| !s.is_empty()) {
+                    b
+                } else {
+                    self.friends
+                        .iter()
+                        .find(|p| p.user_code.eq_ignore_ascii_case(&active.user_code))
+                        .map_or("", |p| p.bio.as_str())
+                };
+                if !is_self && !bio.is_empty() {
+                    active_val["bio"] = json!(bio);
+                }
             }
             navigation["activeConversation"] = active_val;
         }
@@ -536,7 +564,7 @@ impl State {
             "groupAttachments":connected && self.session.as_ref().is_some_and(|session| session.has(lan_chat_protocol::ONLINE_GROUP_ATTACHMENTS)),
             "botPersonaSync":connected && self.session.as_ref().is_some_and(|session| session.has(lan_chat_protocol::ONLINE_BOT_PERSONA_SYNC)),
             "lanRoomRoles":connected && self.session.as_ref().is_some_and(|session| session.has(lan_chat_protocol::LAN_ROOM_ROLES)),
-            "identity": {"displayName":self.identity.username,"userCode":self.identity.user_code,"admin":self.identity.is_admin},
+            "identity": {"displayName":self.identity.username,"userCode":self.identity.user_code,"admin":self.identity.is_admin,"bio":self.self_bio},
             "navigation": navigation, "rooms":rooms,"directMessages":direct,"activeMessages":visible,"members":members,
             "groups":groups,"groupMembers":self.group_members.iter().map(profile).collect::<Vec<_>>(),"friends":self.friends.iter().map(profile).collect::<Vec<_>>(),
             "groupHasMore":self.active.as_ref().is_some_and(|active| active.kind=="group" && self.group_before.contains_key(&active.id)),

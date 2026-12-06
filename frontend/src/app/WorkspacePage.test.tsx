@@ -770,4 +770,51 @@ describe('WorkspacePage', () => {
       vi.useRealTimers();
     }
   });
+
+  it('never triggers automatic attachment downloads even with legacy autoReceiveOwnDevices enabled, requiring manual click', () => {
+    window.localStorage.setItem('lan-chat.settings', JSON.stringify({ autoReceiveOwnDevices: true }));
+    try {
+      const selfFileState: BridgeState = {
+        ...workspaceState,
+        edition: 'online',
+        navigation: {
+          page: 'workspace',
+          activeConversation: { kind: 'dm', id: 'A001', title: '我的设备 · 文件传输助手', userCode: 'A001', selfDevice: true }
+        },
+        directMessages: [{ displayName: '我的设备 · 文件传输助手', userCode: 'A001', unreadCount: 0, selfDevice: true }],
+        activeMessages: [
+          {
+            messageId: 'm-att-1',
+            displayName: 'Alice',
+            userCode: 'A001',
+            time: '10:05',
+            content: '',
+            selfMessage: true,
+            systemMessage: false,
+            attachment: {
+              attachmentId: 'att-auto-1',
+              fileName: 'report.pptx',
+              logicalSize: 660_000,
+              status: 'available',
+              transport: 'tls'
+            }
+          }
+        ]
+      };
+      const bridge = createFakeBridge(selfFileState);
+      const dispatchSpy = vi.spyOn(bridge, 'dispatch');
+
+      render(<WorkspacePage bridge={bridge} state={selfFileState} />);
+      expect(
+        dispatchSpy.mock.calls.some(([cmd]) => cmd.type === 'attachment.download')
+      ).toBe(false);
+
+      fireEvent.click(screen.getByRole('button', { name: /下载|保存/ }));
+      expect(
+        dispatchSpy.mock.calls.filter(([cmd]) => cmd.type === 'attachment.download')
+      ).toHaveLength(1);
+    } finally {
+      window.localStorage.clear();
+    }
+  });
 });

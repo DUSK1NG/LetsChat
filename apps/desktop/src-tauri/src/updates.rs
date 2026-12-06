@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -185,7 +185,15 @@ fn https_client(
     builder: reqwest::ClientBuilder,
     roots: Vec<reqwest::Certificate>,
 ) -> reqwest::ClientBuilder {
-    builder.https_only(true).tls_certs_merge(roots)
+    builder
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .tls_certs_merge(roots)
+}
+
+fn portable_download_url(download_url: &Url) -> Result<Url> {
+    download_url.join(ZIP).context("无法构造便携版下载地址")
 }
 
 #[tauri::command]
@@ -193,9 +201,6 @@ pub async fn check_desktop_update(app: AppHandle, source: Option<String>) -> Res
     async {
         let source = Source::parse(source.as_deref().unwrap_or("github"))?;
         let prefix = Prefix::new(std::env::var("LETSCHAT_MIRROR_PREFIX").ok().as_deref())?;
-        let state = app.state::<Updates>();
-        let mut pending = state.0.lock().await;
-        *pending = None;
         let key = PUBLIC_KEY
             .filter(|key| !key.trim().is_empty())
             .context("当前构建未配置签名更新公钥")?;
@@ -215,6 +220,8 @@ pub async fn check_desktop_update(app: AppHandle, source: Option<String>) -> Res
             .configure_client(move |builder| https_client(builder, roots.clone()))
             .build()?;
         let Some(update) = updater.check().await? else {
+            let state = app.state::<Updates>();
+            *state.0.lock().await = None;
             return Ok(None);
         };
         https(&update.download_url)?;
@@ -248,16 +255,18 @@ pub async fn check_desktop_update(app: AppHandle, source: Option<String>) -> Res
             "更新声明安装器名称与清单资产不匹配"
         );
         statement.validate(env!("CARGO_PKG_VERSION"), &update.version, size, &saved_floor(&app)?, chrono::Utc::now())?;
+        let portable_url = portable_download_url(&download_url)?;
         let summary = json!({
             "version": update.version,
             "notes": update.body,
             "date": update.raw_json["pub_date"],
             "size": size,
             "installed": is_installed()?,
-            "portableUrl": update.download_url.join(ZIP)?,
+            "portableUrl": portable_url,
             "source": match source { Source::Github => "github", Source::Mirror => "mirror" },
         });
-        *pending = Some(Pending {
+        let state = app.state::<Updates>();
+        *state.0.lock().await = Some(Pending {
             update,
             download_url,
             statement,
@@ -445,5 +454,19 @@ mod tests {
         assert_eq!(saved_floor_at(&primary).unwrap(), "99.2.0");
         assert!(secondary.exists(), "secondary floor log must remain untouched");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn portable_download_url_tracks_active_source_host() {
+        let official = Url::parse("https://github.com/DUSK1NG/LetsChat/releases/download/v2.0.4/LetsChat-Setup-x64.exe").unwrap();
+        let mirror = Url::parse("https://ghfast.top/https://github.com/DUSK1NG/LetsChat/releases/download/v2.0.4/LetsChat-Setup-x64.exe").unwrap();
+        assert_eq!(
+            portable_download_url(&official).unwrap().as_str(),
+            format!("https://github.com/DUSK1NG/LetsChat/releases/download/v2.0.4/{ZIP}")
+        );
+        assert_eq!(
+            portable_download_url(&mirror).unwrap().as_str(),
+            format!("https://ghfast.top/https://github.com/DUSK1NG/LetsChat/releases/download/v2.0.4/{ZIP}")
+        );
     }
 }

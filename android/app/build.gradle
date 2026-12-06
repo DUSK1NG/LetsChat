@@ -132,4 +132,28 @@ def buildRust = tasks.register('buildRustTransport', Exec) {
         }
     }
 }
-tasks.named('preBuild') { dependsOn buildRust }
+// The packaged library must implement every `native` method the Java code declares; an outdated
+// library otherwise ships and the app crashes with UnsatisfiedLinkError at startup. Runs even when
+// buildRustTransport is skipped.
+def checkRustJni = tasks.register('checkRustJni') {
+    def library = rustJni.map { it.file('arm64-v8a/liblanchat_transport.so') }
+    def javaSources = fileTree('src') { include '**/*.java'; exclude 'test/**' }
+    inputs.file(library)
+    inputs.files(javaSources)
+    mustRunAfter buildRust
+    doLast {
+        def exported = new String(library.get().asFile.bytes, 'ISO-8859-1')
+        def missing = []
+        javaSources.each { source ->
+            def owner = source.name - '.java'
+            (source.getText('UTF-8') =~ /\bnative\b[^;(=]*?\b(\w+)\s*\(/).each { match ->
+                def symbol = "Java_dev_dusk1ng_lanchat_${owner}_${match[1]}"
+                if (!exported.contains(symbol + '\u0000')) missing << symbol
+            }
+        }
+        if (missing) {
+            throw new GradleException("liblanchat_transport.so 缺少 Java 声明的原生方法，请重新运行 buildRustTransport：${missing.join(', ')}")
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn buildRust, checkRustJni }

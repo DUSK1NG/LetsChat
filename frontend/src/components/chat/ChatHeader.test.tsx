@@ -26,14 +26,18 @@ const header = (state: BridgeState) => (
 describe('ChatHeader', () => {
   afterEach(cleanup);
 
-  it('marks mls conversations with the e2ee chip and omits it otherwise', () => {
+  it('omits redundant E2EE labels even when mls is true', () => {
     const { rerender } = render(header(headerState({
       navigation: { page: 'workspace', activeConversation: { kind: 'room', id: 'lobby', title: 'lobby', mls: true } }
     })));
 
-    expect(screen.getByText('端到端加密').querySelector('svg[data-icon="e2ee"]')).not.toBeNull();
+    expect(screen.queryByText('端到端加密')).not.toBeInTheDocument();
+    expect(document.querySelector('svg[data-icon="e2ee"]')).toBeNull();
 
-    rerender(header(headerState()));
+    rerender(header(headerState({
+      edition: 'online',
+      navigation: { page: 'workspace', activeConversation: { kind: 'dm', id: 'b002', title: 'Bob', userCode: 'B002', mls: true } }
+    })));
     expect(screen.queryByText('端到端加密')).not.toBeInTheDocument();
   });
 
@@ -98,7 +102,7 @@ describe('ChatHeader', () => {
     expect(screen.getByText('离线').closest('[data-status-badge]')?.querySelector('svg')).not.toBeNull();
   });
 
-  it('shows File Transfer Helper subtitle and E2EE badge for encrypted self-device and DM chats', () => {
+  it('places #userCode inline after the username and shows single-line bio only when set', () => {
     const { rerender } = render(header(headerState({
       edition: 'online',
       navigation: {
@@ -107,7 +111,23 @@ describe('ChatHeader', () => {
       }
     })));
     expect(screen.getByText('我的设备 · 跨设备互传')).toBeInTheDocument();
-    expect(screen.getByText('端到端加密')).toBeInTheDocument();
+    expect(screen.queryByText('端到端加密')).not.toBeInTheDocument();
+    expect(screen.queryByText('AI 对话 · 非加密')).not.toBeInTheDocument();
+
+    rerender(header(headerState({
+      edition: 'online',
+      navigation: {
+        page: 'workspace',
+        activeConversation: { kind: 'dm', id: 'b002', title: 'Bob', userCode: 'B002', mls: true, bio: '把每天的小事聊成光' }
+      }
+    })));
+    const heading = screen.getByRole('heading', { name: 'Bob' });
+    const codeTag = screen.getByText('#B002');
+    expect(heading.parentElement).toBe(codeTag.parentElement);
+    expect(codeTag).toHaveClass('text-ink-3');
+    const bioEl = screen.getByText('把每天的小事聊成光');
+    expect(bioEl).toHaveClass('truncate');
+    expect(screen.queryByText('端到端加密')).not.toBeInTheDocument();
     expect(screen.queryByText('AI 对话 · 非加密')).not.toBeInTheDocument();
 
     rerender(header(headerState({
@@ -117,8 +137,9 @@ describe('ChatHeader', () => {
         activeConversation: { kind: 'dm', id: 'b002', title: 'Bob', userCode: 'B002', mls: true }
       }
     })));
-    expect(screen.getByText('端到端加密')).toBeInTheDocument();
-    expect(screen.queryByText('AI 对话 · 非加密')).not.toBeInTheDocument();
+    const centeredTitleRow = screen.getByRole('heading', { name: 'Bob' }).parentElement;
+    expect(screen.getByText('#B002').parentElement).toBe(centeredTitleRow);
+    expect(centeredTitleRow?.parentElement?.children.length).toBe(1);
   });
 
   it('uses formal protocol isBot field instead of name/code heuristics when botPlatform is active', () => {

@@ -425,7 +425,7 @@ impl Store {
 
     fn friends(&self, owner: &str) -> Result<Vec<OnlineProfile>> {
         let mut statement = self.0.prepare(
-            "SELECT a.user_code,COALESCE(p.display_name,a.username),
+            "SELECT a.user_code,COALESCE(p.display_name,a.username),COALESCE(p.bio,''),
                 CASE WHEN f.accepted=1 THEN 'friend' WHEN f.requested_by=?1 THEN 'outgoing' ELSE 'incoming' END
              FROM online_friendships f JOIN accounts a ON a.normalized_code=
                 CASE WHEN f.first_code=?1 THEN f.second_code ELSE f.first_code END
@@ -437,7 +437,8 @@ impl Store {
                 Ok(OnlineProfile {
                     user_code: row.get(0)?,
                     display_name: row.get(1)?,
-                    friendship: row.get(2)?,
+                    bio: row.get(2)?,
+                    friendship: row.get(3)?,
                     ..OnlineProfile::default()
                 })
             })?
@@ -499,7 +500,7 @@ impl Store {
 
     fn group_members(&self, group: &str) -> Result<Vec<OnlineProfile>> {
         let mut statement = self.0.prepare(
-            "SELECT a.user_code,COALESCE(p.display_name,a.username),m.role,m.joined_at
+            "SELECT a.user_code,COALESCE(p.display_name,a.username),COALESCE(p.bio,''),m.role,m.joined_at
              FROM online_group_members m JOIN accounts a ON a.normalized_code=m.user_code
              LEFT JOIN online_profiles p ON m.user_code=p.user_code
              WHERE m.group_id=? ORDER BY a.normalized_code",
@@ -509,8 +510,9 @@ impl Store {
                 Ok(OnlineProfile {
                     user_code: row.get(0)?,
                     display_name: row.get(1)?,
-                    role: row.get(2)?,
-                    joined_at: row.get(3)?,
+                    bio: row.get(2)?,
+                    role: row.get(3)?,
+                    joined_at: row.get(4)?,
                     ..OnlineProfile::default()
                 })
             })?
@@ -690,6 +692,16 @@ impl Store {
         tx.execute("DELETE FROM online_files WHERE group_id=?", [group])?;
         tx.execute("DELETE FROM online_group_members WHERE group_id=?", [group])?;
         tx.execute("DELETE FROM online_groups WHERE id=?", [group])?;
+        let mls_gid = format!("lan-chat-group/{group}");
+        for table in [
+            "mls_group_epochs",
+            "mls_group_proposals",
+            "mls_group_welcomes",
+            "mls_group_members",
+            "mls_groups",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE group_id=?"), [&mls_gid])?;
+        }
         tx.commit()?;
         Ok(members)
     }

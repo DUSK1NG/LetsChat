@@ -62,6 +62,7 @@ export function UpdateAvailableDialog({
   const [phase, setPhase] = useState<DownloadPhase>('idle');
   const [received, setReceived] = useState(0);
   const [error, setError] = useState('');
+  const [errorAction, setErrorAction] = useState<'download' | 'switch' | null>(null);
 
   const version = update?.version ?? '';
   const [trackedVersion, setTrackedVersion] = useState(version);
@@ -70,6 +71,7 @@ export function UpdateAvailableDialog({
     setPhase('idle');
     setReceived(0);
     setError('');
+    setErrorAction(null);
   }
 
   useEffect(() => {
@@ -77,6 +79,7 @@ export function UpdateAvailableDialog({
       setPhase('idle');
       setReceived(0);
       setError('');
+      setErrorAction(null);
     }
   }, [open, phase]);
 
@@ -92,24 +95,31 @@ export function UpdateAvailableDialog({
     ? `当前 v${currentVersion} → 最新 v${update.version} · ${releaseDate}`
     : `当前 v${currentVersion} → 最新 v${update.version}`;
 
-  const switchSource = async (next: UpdateSource) => {
-    if (busy || next === source) return;
-    onSourceChange(next);
-    if (!onRecheckSource) return;
+  const recheckSelectedSource = async (target: UpdateSource) => {
+    if (!onRecheckSource || busy) return;
     setError('');
+    setErrorAction(null);
     setPhase('switching');
     try {
-      await onRecheckSource(next);
+      await onRecheckSource(target);
       setPhase('idle');
     } catch (failure) {
       setError(String(failure));
+      setErrorAction('switch');
       setPhase('error');
     }
+  };
+
+  const switchSource = async (next: UpdateSource) => {
+    if (busy || next === source) return;
+    onSourceChange(next);
+    await recheckSelectedSource(next);
   };
 
   const startDownload = async () => {
     if (!api || busy) return;
     setError('');
+    setErrorAction(null);
     setReceived(0);
     setPhase('downloading');
     let unlisten: (() => void) | undefined;
@@ -120,6 +130,7 @@ export function UpdateAvailableDialog({
       setPhase('ready');
     } catch (failure) {
       setError(String(failure));
+      setErrorAction('download');
       setPhase('error');
     } finally {
       unlisten?.();
@@ -129,11 +140,13 @@ export function UpdateAvailableDialog({
   const startInstall = async () => {
     if (!api || busy) return;
     setError('');
+    setErrorAction(null);
     setPhase('installing');
     try {
       await api.install(update.version);
     } catch (failure) {
       setError(String(failure));
+      setErrorAction('download');
       setPhase('error');
     }
   };
@@ -141,10 +154,12 @@ export function UpdateAvailableDialog({
   const openPortable = async () => {
     if (!api || busy) return;
     setError('');
+    setErrorAction(null);
     try {
       await api.openZip(update.portableUrl);
     } catch (failure) {
       setError(String(failure));
+      setErrorAction('download');
       setPhase('error');
     }
   };
@@ -248,7 +263,11 @@ export function UpdateAvailableDialog({
             ) : phase === 'installing' ? (
               <Button variant="primary" disabled>正在启动安装程序…</Button>
             ) : phase === 'error' ? (
-              <Button variant="primary" disabled={busy || !api} onClick={() => void startDownload()}>
+              <Button
+                variant="primary"
+                disabled={busy || (errorAction === 'switch' ? !onRecheckSource : !api)}
+                onClick={() => void (errorAction === 'switch' ? recheckSelectedSource(source) : startDownload())}
+              >
                 <RefreshCw size={15} aria-hidden="true" />重试
               </Button>
             ) : (

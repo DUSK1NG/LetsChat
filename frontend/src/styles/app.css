@@ -307,6 +307,11 @@ body:has(.chat-workspace) .menu-surface[data-state='open'] {
   scrollbar-gutter: stable both-edges;
 }
 
+input,
+textarea {
+  caret-color: var(--ink);
+}
+
 .input-motion-overlay {
   position: fixed;
   z-index: 100;
@@ -485,9 +490,17 @@ html.theme-transition:not([data-effects='off']) *::after {
 
 .message--self .cirrus-bubble { --cirrus-tint: var(--bubble-out); }
 
-.border-divider { border-width: 0.5px; }
-.border-b.border-divider { border-bottom-width: 0.5px; }
-.border-t.border-divider { border-top-width: 0.5px; }
+/* Divider hairlines: 0.5px on the sides the element's own border utility draws. In the utilities
+   layer with one class of specificity, so variants such as first:border-t-0 still win. */
+@layer utilities {
+  .border:where(.border-divider) { border-width: 0.5px; }
+  .border-x:where(.border-divider) { border-left-width: 0.5px; border-right-width: 0.5px; }
+  .border-y:where(.border-divider) { border-top-width: 0.5px; border-bottom-width: 0.5px; }
+  .border-t:where(.border-divider) { border-top-width: 0.5px; }
+  .border-r:where(.border-divider) { border-right-width: 0.5px; }
+  .border-b:where(.border-divider) { border-bottom-width: 0.5px; }
+  .border-l:where(.border-divider) { border-left-width: 0.5px; }
+}
 
 :where(button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [tabindex]):focus-visible {
   outline-color: var(--text-3);
