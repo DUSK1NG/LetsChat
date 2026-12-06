@@ -5,7 +5,7 @@ import { ChevronDown, Copy, MessageCircle, QrCode } from 'lucide-react';
 
 import { createCommand } from '../../bridge/chatBridge';
 import type { BridgeState, ChatBridgeClient, MessageItem } from '../../bridge/types';
-import { groupPositions, isRenderable, messageDate } from '../../lib/messageGroups';
+import { isRenderable, layoutMessages, type MessageLayout } from '../../lib/messageGroups';
 import { cn } from '../../lib/cn';
 import { ease, scaled } from '../../lib/motion';
 import { useAppSettings, useResolvedEffects } from '../../state/appSettings';
@@ -142,15 +142,12 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
   const key = conversationKey(state);
   const isGroupChat = state.navigation.activeConversation?.kind !== 'dm';
   const rows = useMemo(() => state.activeMessages.filter(isRenderable), [state.activeMessages]);
-  const positions = useMemo(() => groupPositions(rows), [rows]);
-  const dateLabels = useMemo(() => {
-    let previousDate = '';
-    return rows.map(({ createdAt }) => {
-      const date = messageDate(createdAt);
-      if (!date || date === previousDate) return '';
-      previousDate = date;
-      return date;
-    });
+  // Each snapshot brings a new rows array; laying it out from the previous layout re-groups only what changed.
+  const layoutRef = useRef<MessageLayout | undefined>(undefined);
+  const { positions, dateLabels } = useMemo(() => {
+    const layout = layoutMessages(rows, layoutRef.current);
+    layoutRef.current = layout;
+    return layout;
   }, [rows]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
