@@ -20,4 +20,4 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "syn
 tokio-rustls.workspace = true
 
 [dev-dependencies]
-rcgen = "=0.13.2"
+rcgen = "=0.14.11"

@@ -33,4 +33,4 @@ tokio = { workspace = true, features = ["fs", "macros", "net", "process", "rt", 
 uuid = { version = "=1.29.3", features = ["v4"], optional = true }
 
 [dev-dependencies]
-rcgen = "=0.13.2"
+rcgen = "=0.14.11"
