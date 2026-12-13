@@ -59,6 +59,14 @@ const state: BridgeState = {
   },
 };
 
+// history=N 在前面补 N 条历史消息，用来看消息从玻璃顶栏与输入框下面滚过。
+const history = Number(params.get('history') ?? 0);
+state.activeMessages.unshift(...Array.from({ length: history }, (_, i) => ({
+  messageId: `h${i}`, displayName: i % 2 ? 'Bob' : 'Alice', userCode: i % 2 ? 'B001' : 'A001', time: '12:1' + (i % 10),
+  content: i % 3 ? `第 ${i + 1} 条：上一把的录像我发群里了，回头一起看看哪里能打得更好。` : `第 ${i + 1} 条：收到`,
+  selfMessage: i % 2 === 1, systemMessage: false, ...(i % 2 ? { deliveryState: 'delivered' as const } : {}),
+})));
+
 const bridge = createFakeBridge(state);
 // 仅对照用：?arrive=1 时把 fake bridge 挂到 window，CDP 可 publish() 一条新消息来抓入场动画帧。
 if (params.get('arrive')) (window as unknown as { __previewBridge?: unknown }).__previewBridge = bridge;

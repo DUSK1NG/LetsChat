@@ -109,7 +109,7 @@ export function ModeSelectionPage({ onOnline, onLan, onRemote, onTunnel, lastMod
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex items-center gap-2">
                     <strong className="text-body font-medium text-ink">{card.title}</strong>
-                    {card.recent && <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text">上次使用</span>}
+                    {card.recent && <span className="rounded-full bg-accent-soft px-2 py-0.5 text-small font-medium text-accent-text">上次使用</span>}
                   </span>
                   <span className="text-small leading-snug text-ink-3">{card.copy}</span>
                 </span>

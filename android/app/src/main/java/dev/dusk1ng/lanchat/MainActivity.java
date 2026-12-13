@@ -5,7 +5,16 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.Manifest;
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+
+import dev.dusk1ng.lanchat.ui.ChatRhythm;
+import dev.dusk1ng.lanchat.ui.ContainerMotion;
+import dev.dusk1ng.lanchat.ui.ContainerTransform;
+import dev.dusk1ng.lanchat.ui.ConversationPreview;
+import dev.dusk1ng.lanchat.ui.GlassBackdrop;
+import dev.dusk1ng.lanchat.ui.LiquidLens;
+import dev.dusk1ng.lanchat.ui.SquircleDrawable;
+import dev.dusk1ng.lanchat.ui.JumpToLatest;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
@@ -27,12 +36,12 @@ import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.Picture;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.graphics.fonts.Font;
@@ -140,7 +149,7 @@ import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLHandshakeException;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends ComponentActivity {
     private static final int IMAGE_PICK = 1;
     private static final int NOTIFICATION_PERMISSION = 2;
     private static final int FILE_PICK = 3;
@@ -263,6 +272,14 @@ public final class MainActivity extends Activity {
 
     private FrameLayout screen;
     private LinearLayout page;
+    /** The card just tapped to open a page, which that page grows out of (see opensPage). */
+    private View armedCard;
+    private long armedAt;
+    /** The transition name of the card the current page grew out of; it shrinks back into it. */
+    private String pageOrigin;
+    /** Corner radius and inset of each card shape, by transition name. */
+    private final Map<String, float[]> cardShapes = new LinkedHashMap<>();
+    private ValueAnimator pageMotion;
     private OnBackInvokedCallback backCallback;
     private LinearLayout contactRows;
     private LinearLayout friendRows;
@@ -305,6 +322,9 @@ public final class MainActivity extends Activity {
     private int visibleHistoryLimit = INITIAL_HISTORY;
     private String revealedSearchMessage;
     private LocalDate renderedDate;
+    /** Time and sender of the last message put on screen, for time marks and runs (ui/ChatRhythm.kt). */
+    private Instant renderedTime;
+    private String renderedAuthor;
     private Typeface regularFont;
     private Typeface mediumFont;
     private Typeface boldFont;
@@ -1272,13 +1292,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome(boolean directory) {
-        // 切换外观主题会重建 Activity；重建后直接回到设置页，避免跳回会话列表。
-        if (reopenSettingsAfterRecreate) {
-            reopenSettingsAfterRecreate = false;
-            showSettings();
-            return;
-        }
         boolean returningFromChat = active != null;
+        // Coming back into a card (newPage shrinks the page into it): the rows are not revealed
+        // again, the card would be invisible as the page lands on it.
+        boolean landing = returningFromChat || pageOrigin != null;
         releaseChatPanels();
         socialBack = null;
         groupDetails = null;
@@ -1298,10 +1315,11 @@ public final class MainActivity extends Activity {
             profile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             profile.setContentDescription("我的主页");
             profile.setTooltipText("我的主页");
-            profile.setOnClickListener(view -> openMyProfile());
+            opensPage(profile, "me", 24, 0, this::openMyProfile);
             header.addView(profile, 0, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
-        header.addView(iconButton("设置", R.drawable.ic_settings, false, this::showSettings));
+        header.addView(opensPage(iconButton("设置", R.drawable.ic_settings, false, this::showSettings),
+                "settings", CONTROL_RADIUS, CONTROL_INSET, this::showSettings));
         page.addView(header);
 
         FrameLayout panels = new FrameLayout(this);
@@ -1351,12 +1369,25 @@ public final class MainActivity extends Activity {
         actions.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (r - l != oldR - oldL) moveHighlight.accept(false);
         });
+        ValueAnimator[] tabMotion = new ValueAnimator[1];
+        Runnable settlePanes = () -> {
+            conversations.setVisibility(directorySelected ? View.GONE : View.VISIBLE);
+            contactsPane.setVisibility(directorySelected ? View.VISIBLE : View.GONE);
+        };
         Consumer<Boolean> select = showDirectory -> {
             if (actions.isLaidOut() && directorySelected == showDirectory) return;
             directorySelected = showDirectory;
             heading.setText(showDirectory ? "联系人" : "会话");
-            conversations.setVisibility(showDirectory ? View.GONE : View.VISIBLE);
-            contactsPane.setVisibility(showDirectory ? View.VISIBLE : View.GONE);
+            if (tabMotion[0] != null) tabMotion[0].end();
+            tabMotion[0] = null;
+            if (actions.isLaidOut()) {
+                // Tabs are one level: the panes slide a short way toward the tab and crossfade.
+                tabMotion[0] = ContainerMotion.sharedAxis(showDirectory ? conversations : contactsPane,
+                        showDirectory ? contactsPane : conversations, showDirectory ? 1 : -1,
+                        dp(Math.round(ContainerTransform.AXIS_SHIFT_DP)), settlePanes);
+            } else {
+                settlePanes.run();
+            }
             conversationTab.setSelected(!showDirectory);
             contactsTab.setSelected(showDirectory);
             conversationTab.setImageTintList(ColorStateList.valueOf(showDirectory ? MUTED : ACCENT));
@@ -1369,7 +1400,7 @@ public final class MainActivity extends Activity {
         conversationTab.setOnClickListener(view -> select.accept(false));
         contactsTab.setOnClickListener(view -> select.accept(true));
         select.accept(directory);
-        renderContacts(!directory && !returningFromChat);
+        renderContacts(!directory && !landing);
     }
 
     private void restoreHome() {
@@ -1839,8 +1870,12 @@ public final class MainActivity extends Activity {
     private View personCard(String name, String secondary, Runnable action) {
         LinearLayout entry = new LinearLayout(this);
         entry.setGravity(Gravity.CENTER_VERTICAL);
-        entry.setPadding(dp(14), dp(12), dp(14), dp(15));
-        entry.setBackground(ripple(bookCard(17), false));
+        entry.setPadding(dp(12), dp(9), dp(12), dp(9));
+        entry.setMinimumHeight(dp(62));
+        entry.setBackground(conversationCard(false));
+        entry.setElevation(dp(2));
+        entry.setOutlineAmbientShadowColor(0x14000000);
+        entry.setOutlineSpotShadowColor(0x1f000000);
         entry.addView(avatar(name), new LinearLayout.LayoutParams(dp(44), dp(44)));
         LinearLayout details = column();
         details.setPadding(dp(12), 0, 0, 0);
@@ -1849,8 +1884,7 @@ public final class MainActivity extends Activity {
         details.addView(heading);
         addSpaced(details, label(secondary, 12, MUTED), 3);
         entry.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-        entry.setOnClickListener(view -> action.run());
-        return entry;
+        return opensPage(entry, "card:" + name, 17, 0, action);
     }
 
     private void findFriend() {
@@ -1979,11 +2013,15 @@ public final class MainActivity extends Activity {
         }
         int index = 0;
         for (Contact person : conversations) {
+            int unread = MessagePushService.unreadCount(this, ownCode, person.code());
             LinearLayout entry = new LinearLayout(this);
             entry.setGravity(Gravity.CENTER_VERTICAL);
-            entry.setPadding(dp(13), dp(12), dp(13), dp(12));
-            entry.setMinimumHeight(dp(71));
-            entry.setBackground(ripple(bookCard(17), false));
+            entry.setPadding(dp(12), dp(9), dp(12), dp(9));
+            entry.setMinimumHeight(dp(62));
+            entry.setBackground(conversationCard(unread > 0));
+            entry.setElevation(dp(2));
+            entry.setOutlineAmbientShadowColor(0x14000000);
+            entry.setOutlineSpotShadowColor(0x1f000000);
             entry.setFocusable(true);
             entry.addView(avatar(person.name()), new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -1998,8 +2036,15 @@ public final class MainActivity extends Activity {
             if (conversation != null) {
                 latest = conversation.values().stream().max(MESSAGE_ORDER).orElse(null);
             }
-            String preview = latest == null ? (person.group() ? "群聊" : person.code())
-                    : latest.imageSize() > 0 ? "图片" : latest.text();
+            String fallback = person.group() ? "群聊" : person.code();
+            String preview = fallback;
+            if (latest != null) {
+                String sender = ownCode.equalsIgnoreCase(latest.author()) ? "我"
+                        : person.group() ? latest.authorName() : null;
+                String said = ConversationPreview.describe(messageText(latest), latest.imageSize() > 0,
+                        latest.attachment() == null ? null : latest.attachment().name(), sender);
+                if (said != null) preview = said;
+            }
             TextView summary = label(preview, 13, MUTED);
             summary.setMaxLines(1);
             summary.setEllipsize(TextUtils.TruncateAt.END);
@@ -2012,7 +2057,6 @@ public final class MainActivity extends Activity {
                 time.setPadding(dp(8), 0, 0, 0);
                 entry.addView(time);
             }
-            int unread = MessagePushService.unreadCount(this, ownCode, person.code());
             if (unread > 0) {
                 TextView badge = label(unread > 99 ? "99+" : Integer.toString(unread), 12, WHITE);
                 badge.setGravity(Gravity.CENTER);
@@ -2023,8 +2067,8 @@ public final class MainActivity extends Activity {
                 badgePosition.setMarginStart(dp(8));
                 entry.addView(badge, badgePosition);
             }
-            entry.setOnClickListener(view -> openChat(person));
-            addSpaced(contactRows, entry, 6);
+            opensPage(entry, "chat:" + key(person.code()), 17, 0, () -> openChat(person));
+            addSpaced(contactRows, entry, 5);
             if (reveal && index < 6) {
                 entry.setAlpha(0f);
                 entry.setTranslationY(-dp(12));
@@ -2033,6 +2077,30 @@ public final class MainActivity extends Activity {
             }
             index++;
         }
+        // A row can only say what was said last once that conversation's history is here, which
+        // used to happen on opening it. Ask once for each conversation that has none, with the same
+        // read-only request opening it makes (pendingHistory stops repeats; the reply re-renders
+        // this list). LAN rooms are left out: their history request also joins the room.
+        for (Contact person : conversations) {
+            if (lanMode && person.group()) continue;
+            if (!histories.containsKey(key(person.code()))) requestHistory(person, "");
+        }
+    }
+
+    /**
+     * One conversation's card: the card colour, a little lighter at the top in the light theme, a
+     * hairline, and with unread messages a short accent bar at its start.
+     */
+    private Drawable conversationCard(boolean unread) {
+        Drawable card = new SquircleDrawable(WHITE, dp(17), 0, 0, OUTLINE, dp(1), 0f, DARK ? 0 : Color.WHITE);
+        if (unread) {
+            LayerDrawable marked = new LayerDrawable(new Drawable[]{card, surface(ACCENT_FILL, 2)});
+            marked.setLayerGravity(1, Gravity.START | Gravity.CENTER_VERTICAL);
+            marked.setLayerSize(1, dp(3), dp(18));
+            marked.setLayerInsetStart(1, dp(4));
+            card = marked;
+        }
+        return new RippleDrawable(ColorStateList.valueOf(RIPPLE_ACCENT), card, new SquircleDrawable(Color.WHITE, dp(17)));
     }
 
     private void chooseContact() {
@@ -2071,7 +2139,6 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setMinimumHeight(dp(59));
         header.setPadding(dp(7), dp(5), dp(7), dp(5));
-        header.setBackground(card(WHITE, 20));
         header.addView(iconButton("返回", R.drawable.ic_back, false, () -> {
             if (!isActive(contact.code())) return;
             if (chatSearch.open) chatSearch.setOpen(false);
@@ -2145,15 +2212,20 @@ public final class MainActivity extends Activity {
         header.addView(search);
         FrameLayout headerSlot = new FrameLayout(this);
         headerSlot.addView(header, new FrameLayout.LayoutParams(-1, -2));
-        page.addView(headerSlot);
 
+        // The messages run the full height of the stage and scroll under the header and the composer,
+        // which float over them as glass (ui/GlassBackdrop.kt) instead of sitting above and below.
+        ChatStage stage = new ChatStage();
         chatBody = new FrameLayout(this);
-        LinearLayout conversation = column();
+        FrameLayout conversation = new FrameLayout(this);
         chatBody.addView(conversation, new FrameLayout.LayoutParams(-1, -1));
-        page.addView(chatBody, new LinearLayout.LayoutParams(-1, 0, 1));
+        stage.addView(chatBody, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(headerSlot, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        page.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
         chatSearch = new ChatSearch(contact, headerSlot, header, search, chatBody, conversation);
 
         FrameLayout messageArea = new FrameLayout(this);
+        headerSlot.addView(glass(messageArea, 20, GlassBackdrop.FLUSH_TOP), 0, new FrameLayout.LayoutParams(-1, -1));
         scroll = new ConversationScroll();
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -2162,39 +2234,47 @@ public final class MainActivity extends Activity {
         messages.setClipChildren(false);
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         messageArea.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        ImageButton latest = iconButton("回到最新消息", R.drawable.ic_jump_latest, false, scroll::jumpToLatest);
-        latest.setBackground(ripple(card(WHITE, 24), false));
-        latest.setVisibility(View.GONE);
-        latest.setElevation(dp(2));
+        conversation.addView(messageArea, new FrameLayout.LayoutParams(-1, -1));
+        // Compose (ui/JumpToLatest.kt): a glass tile that swells on the shared press spring. It sits
+        // beside the message area, not in it, because its glass samples that area.
+        View latest = JumpToLatest.create(this, "回到最新消息", glass(messageArea, CONTROL_RADIUS), INK, scroll::jumpToLatest);
+        latest.setVisibility(View.INVISIBLE);
+        latest.setAlpha(0f);
+        latest.setScaleX(.9f);
+        latest.setScaleY(.9f);
         scroll.latestButton = latest;
         FrameLayout.LayoutParams latestPosition = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.BOTTOM | Gravity.END);
-        latestPosition.bottomMargin = dp(10);
         latestPosition.setMarginEnd(dp(6));
-        messageArea.addView(latest, latestPosition);
-        conversation.addView(messageArea, new LinearLayout.LayoutParams(-1, 0, 1));
+        conversation.addView(latest, latestPosition);
+        LinearLayout dock = column();
+        conversation.addView(dock, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        stage.bind(headerSlot, dock, latest);
 
         quoteBar = new LinearLayout(this);
         quoteBar.setGravity(Gravity.CENTER_VERTICAL);
-        quoteBar.setPadding(dp(12), 0, dp(5), 0);
-        quoteBar.setBackground(card(WHITE, 15));
+        // The close tile is drawn 28dp inside its 48dp touch box, which leaves it 12dp from the
+        // bar's end, matching the text's 12dp start.
+        quoteBar.setPadding(dp(12), 0, dp(2), 0);
+        quoteBar.setBackground(new SquircleDrawable(WHITE, dp(15), 0, 0, OUTLINE, dp(1)));
         quotePreview = label("", 13, MUTED);
         quotePreview.setMaxLines(1);
         quotePreview.setEllipsize(TextUtils.TruncateAt.END);
         quoteBar.addView(quotePreview, new LinearLayout.LayoutParams(0, -2, 1));
-        Button cancelQuote = button("×", false, () -> {
+        ImageButton cancelQuote = iconButton("取消引用", R.drawable.ic_close, false, () -> {
             selectedQuote = null;
             quoteBar.setVisibility(View.GONE);
         });
-        cancelQuote.setContentDescription("取消引用");
+        cancelQuote.setBackground(controlBackground(false, 10, 10, 9));
         quoteBar.addView(cancelQuote);
         quoteBar.setVisibility(View.GONE);
-        addSpaced(conversation, quoteBar, 6);
+        LinearLayout.LayoutParams quotePosition = new LinearLayout.LayoutParams(-1, -2);
+        quotePosition.bottomMargin = dp(6);
+        dock.addView(quoteBar, quotePosition);
 
         LinearLayout composer = new LinearLayout(this);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(5), dp(5), dp(5), dp(5));
-        composer.setBackground(card(WHITE, 21));
         ImageButton attachment = iconButton(filesAvailable ? "附件" : "图片", R.drawable.ic_attachment,
                 false, () -> {
                     if (!isActive(contact.code())) return;
@@ -2273,7 +2353,10 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) {}
         });
         composer.addView(sendButton);
-        addSpaced(conversation, composer, 6);
+        FrameLayout composerSlot = new FrameLayout(this);
+        composerSlot.addView(liquidGlass(messageArea, LiquidLens.COMPOSER, GlassBackdrop.FLUSH_BOTTOM), new FrameLayout.LayoutParams(-1, -1));
+        composerSlot.addView(composer, new FrameLayout.LayoutParams(-1, -2));
+        dock.addView(composerSlot, new LinearLayout.LayoutParams(-1, -2));
         composerPanels = new ComposerPanels(contact, composer, draftInput, attachment, emoji);
         chatBody.addView(composerPanels, new FrameLayout.LayoutParams(-1, -1));
         renderMessages(true);
@@ -2318,7 +2401,7 @@ public final class MainActivity extends Activity {
         private final LinearLayout header;
         private final ImageButton anchor;
         private final FrameLayout body;
-        private final LinearLayout conversation;
+        private final View conversation;
         private final PathInterpolator opening = new PathInterpolator(.22f, 1f, .36f, 1f);
         private final PathInterpolator closing = new PathInterpolator(.4f, 0f, .62f, 1f);
         private final OvershootInterpolator closePop = new OvershootInterpolator(.85f);
@@ -2340,7 +2423,7 @@ public final class MainActivity extends Activity {
         private String submittedKeyword = "";
 
         ChatSearch(Contact contact, FrameLayout origin, LinearLayout header, ImageButton anchor,
-                   FrameLayout body, LinearLayout conversation) {
+                   FrameLayout body, View conversation) {
             this.contact = contact;
             this.origin = origin;
             this.header = header;
@@ -2403,7 +2486,7 @@ public final class MainActivity extends Activity {
             query.setBackgroundColor(Color.TRANSPARENT);
             controls.addView(query, new LinearLayout.LayoutParams(0, -2, 1));
             cancel = iconButton("关闭搜索", R.drawable.ic_close, false, () -> setOpen(false));
-            cancel.setBackground(new InsetDrawable(ripple(surface(TINT, 18), false), dp(6)));
+            cancel.setBackground(controlBackground(false, 6, 6, 11));
             controls.addView(cancel);
             controls.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                     positionSearchButton());
@@ -2436,7 +2519,8 @@ public final class MainActivity extends Activity {
             results.setPadding(dp(10), dp(10), dp(10), dp(10));
             panel.addView(results, new ScrollView.LayoutParams(-1, -2));
             FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-            placement.topMargin = dp(8);
+            // The body now runs under the floating header, so results open just below it.
+            placement.topMargin = origin.getHeight() + dp(8);
             layer.addView(panel, placement);
             body.addView(layer, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -2819,6 +2903,17 @@ public final class MainActivity extends Activity {
         missingImages.clear();
         visibleMessageTimes.clear();
         renderedDate = null;
+        renderedTime = null;
+        renderedAuthor = null;
+        // Rows built for another conversation, or for a message list the screen has since replaced
+        // (still their parent), are never put back here.
+        String conversation = key(active.code());
+        if (!conversation.equals(builtRowsConversation) || messages != builtRowsHost) {
+            builtRows.clear();
+            builtRowsConversation = conversation;
+            builtRowsHost = messages;
+        }
+        Map<String, BuiltRow> kept = new LinkedHashMap<>();
         Map<String, ChatMessage> history = histories.get(key(active.code()));
         if (history != null && !history.isEmpty()) {
             List<ChatMessage> rows = new ArrayList<>(history.values());
@@ -2839,16 +2934,77 @@ public final class MainActivity extends Activity {
             }
             ChatMessage revealed = history.get(revealedSearchMessage);
             if (revealed != null && first > 0 && MESSAGE_ORDER.compare(revealed, rows.get(first)) < 0) {
-                appendMessage(revealed, false);
+                renderRow(revealed, kept);
             }
-            for (int i = first; i < rows.size(); i++) appendMessage(rows.get(i), false);
+            for (int i = first; i < rows.size(); i++) renderRow(rows.get(i), kept);
         }
+        // Only what is on screen now stays built; scrolled-off pages and deleted rows are let go.
+        builtRows.clear();
+        builtRows.putAll(kept);
         followConversation(false, previousY, atEnd, previousHeight);
+    }
+
+    private GlassBackdrop glass(View source, int radius) {
+        return glass(source, radius, GlassBackdrop.FLUSH_NONE);
+    }
+
+    private GlassBackdrop glass(View source, int radius, int flushEdge) {
+        return new GlassBackdrop(this, source, page, dp(radius), DARK, WHITE, OUTLINE, null, flushEdge);
+    }
+
+    /** Liquid glass: the rim bends what passes under it (ui/LiquidLens.kt, Android 13+). */
+    private GlassBackdrop liquidGlass(View source, LiquidLens lens, int flushEdge) {
+        return new GlassBackdrop(this, source, page, dp(Math.round(lens.getRadiusDp())), DARK, WHITE, OUTLINE, lens, flushEdge);
+    }
+
+    /**
+     * The chat screen below the connection banner. The header slot floats over its top and the
+     * composer dock over its bottom; every measure keeps the message list's padding (where the first
+     * and last message come to rest) and the jump button just clear of them.
+     */
+    private final class ChatStage extends FrameLayout {
+        private View headerSlot;
+        private View dock;
+        private View latestButton;
+
+        ChatStage() {
+            super(MainActivity.this);
+        }
+
+        void bind(View headerSlot, View dock, View latestButton) {
+            this.headerSlot = headerSlot;
+            this.dock = dock;
+            this.latestButton = latestButton;
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            ConversationScroll list = scroll;
+            if (headerSlot == null || list == null) return;
+            int top = headerSlot.getMeasuredHeight() + dp(8);
+            int bottom = dock.getMeasuredHeight() + dp(15);
+            if (list.getPaddingTop() != top || list.getPaddingBottom() != bottom) {
+                int grewBy = bottom - list.getPaddingBottom();
+                // Read before the padding changes: was the newest message in view?
+                boolean atEnd = list.following || !list.canScrollVertically(1);
+                list.setPadding(0, top, 0, bottom);
+                // A taller dock (a quote, a second line) must not cover the newest message: a list
+                // resting at its end moves up by what the dock grew. (A long-press pauses following,
+                // so `following` alone misses the quote case.)
+                if (grewBy > 0 && atEnd) list.post(() -> list.scrollBy(0, grewBy));
+            }
+            FrameLayout.LayoutParams position = (FrameLayout.LayoutParams) latestButton.getLayoutParams();
+            int clearance = dock.getMeasuredHeight() + dp(10);
+            if (position.bottomMargin != clearance) {
+                position.bottomMargin = clearance;
+                latestButton.setLayoutParams(position);
+            }
+        }
     }
 
     private final class ConversationScroll extends ScrollView {
         private final ValueAnimator movement = new ValueAnimator();
-        private ImageButton latestButton;
+        private View latestButton;
         private boolean following = true;
         private boolean followQueued;
         private boolean animateNext;
@@ -2910,9 +3066,28 @@ public final class MainActivity extends Activity {
             followArrivals(true);
         }
 
+        private boolean latestShown;
+
+        /**
+         * Fades the jump button in or out. It is never GONE: switching GONE re-measures the whole
+         * message list, and that landed exactly where a fling starts and where it reaches the
+         * bottom (frames of 25-33 ms on a 120 Hz screen, felt as the page shaking).
+         */
         private void updateLatestButton() {
-            if (latestButton != null) {
-                latestButton.setVisibility(!following && canScrollVertically(1) ? View.VISIBLE : View.GONE);
+            if (latestButton == null) return;
+            boolean show = !following && canScrollVertically(1);
+            if (show == latestShown) return;
+            latestShown = show;
+            latestButton.animate().cancel();
+            if (show) {
+                latestButton.setVisibility(View.VISIBLE);
+                latestButton.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(MOTION_FEEDBACK).setInterpolator(ARRIVE).start();
+            } else {
+                View button = latestButton;
+                button.animate().alpha(0f).scaleX(.9f).scaleY(.9f)
+                        .setDuration(MOTION_FEEDBACK).setInterpolator(ARRIVE)
+                        .withEndAction(() -> button.setVisibility(View.INVISIBLE)).start();
             }
         }
 
@@ -2960,16 +3135,98 @@ public final class MainActivity extends Activity {
         return row.authorName() + " 撤回了一条消息";
     }
 
-    private void appendMessage(ChatMessage row, boolean animate) {
-        if (row.time() != null) {
-            LocalDate date = row.time().atZone(ZoneId.systemDefault()).toLocalDate();
-            if (!date.equals(renderedDate)) {
-                renderedDate = date;
-                TextView separator = label(date.equals(LocalDate.now()) ? "今天" : date.format(DATE), 12, MUTED);
-                separator.setGravity(Gravity.CENTER);
-                addSpaced(messages, separator, 15);
-            }
+    /**
+     * What a plain text row draws: two rows with the same signature look identical, so a built one
+     * can be put back instead of being built again. Image, file and recalled rows return null and
+     * are always rebuilt, because building them registers download and progress state.
+     */
+    static String rowSignature(ChatMessage row, boolean self, boolean group, int bubbleWidth, boolean dark) {
+        if (row.recalled() || row.imageSize() > 0 || row.attachment() != null) return null;
+        return String.join("\u0000", row.id(), row.author(), group && !self ? row.authorName() : "", row.text(),
+            String.valueOf(row.delivery()), String.valueOf(row.revision()), String.valueOf(row.time()),
+            String.valueOf(self), String.valueOf(bubbleWidth), String.valueOf(dark));
+    }
+
+    /** A text row built by renderMessages, kept while it stays on screen. */
+    private record BuiltRow(String signature, View line, TextView time) {}
+
+    private final Map<String, BuiltRow> builtRows = new LinkedHashMap<>();
+    private String builtRowsConversation;
+    private LinearLayout builtRowsHost;
+
+    private int bubbleWidth() {
+        int availableWidth = messages.getWidth();
+        if (availableWidth == 0) availableWidth = getResources().getDisplayMetrics().widthPixels - dp(36);
+        return Math.min(dp(420), Math.round(availableWidth * 0.82f));
+    }
+
+    /** Puts a row on screen during a full re-render, reusing the one built last time if it still looks the same. */
+    private void renderRow(ChatMessage row, Map<String, BuiltRow> kept) {
+        boolean self = ownCode.equalsIgnoreCase(row.author());
+        String id = messageKey(row);
+        String signature = rowSignature(row, self, active.group(), bubbleWidth(), DARK);
+        BuiltRow built = signature == null ? null : builtRows.get(id);
+        if (built != null && built.signature().equals(signature)) {
+            // The row looks the same, but its neighbour may not be: re-place it in the rhythm.
+            boolean joined = placeInRhythm(row);
+            LinearLayout.LayoutParams position = (LinearLayout.LayoutParams) built.line().getLayoutParams();
+            position.topMargin = dp(joined ? RUN_GAP : TURN_GAP);
+            messages.addView(built.line(), position);
+            if (built.time() != null) visibleMessageTimes.put(id, built.time());
+            kept.put(id, built);
+            return;
         }
+        appendMessage(row, false);
+        if (signature != null) {
+            kept.put(id, new BuiltRow(signature, messages.getChildAt(messages.getChildCount() - 1), self ? visibleMessageTimes.get(id) : null));
+        }
+    }
+
+    /** Space above a message that continues its sender's run, and above one that starts a new turn. */
+    private static final int RUN_GAP = 3;
+    private static final int TURN_GAP = 8;
+
+    /**
+     * Puts a centred time mark before [row] when the talk paused or a day began (ui/ChatRhythm.kt),
+     * and returns whether [row] continues the run of messages before it.
+     */
+    private boolean placeInRhythm(ChatMessage row) {
+        boolean continues = ChatRhythm.continues(renderedAuthor, row.author(), renderedTime, row.time());
+        renderedAuthor = row.recalled() ? null : row.author();
+        if (row.time() == null) return continues;
+        ZoneId zone = ZoneId.systemDefault();
+        boolean mark = ChatRhythm.timeMark(renderedTime, row.time(), zone);
+        renderedTime = row.time();
+        if (!mark) return continues;
+        LocalDate date = row.time().atZone(zone).toLocalDate();
+        boolean newDay = !date.equals(renderedDate);
+        renderedDate = date;
+        String clock = row.time().atZone(zone).format(CLOCK);
+        String day = date.equals(LocalDate.now()) ? "今天" : date.format(DATE);
+        TextView pill = label(newDay ? day + " " + clock : clock, 11, MUTED);
+        pill.setPadding(dp(9), dp(2), dp(9), dp(2));
+        pill.setBackground(new SquircleDrawable(glassFill(), dp(9), 0, 0, OUTLINE, dp(1)));
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-2, -2);
+        position.gravity = Gravity.CENTER_HORIZONTAL;
+        position.topMargin = dp(12);
+        position.bottomMargin = dp(2);
+        messages.addView(pill, position);
+        return false;
+    }
+
+    /** The palette's card colour at three quarters, for glass bubbles and marks over the page. */
+    private static int glassFill() {
+        return (WHITE & 0x00ffffff) | 0xbf000000;
+    }
+
+    private static int lighten(int color, float amount) {
+        return Color.rgb(Math.round(Color.red(color) + (255 - Color.red(color)) * amount),
+                Math.round(Color.green(color) + (255 - Color.green(color)) * amount),
+                Math.round(Color.blue(color) + (255 - Color.blue(color)) * amount));
+    }
+
+    private void appendMessage(ChatMessage row, boolean animate) {
+        boolean joined = placeInRhythm(row);
         boolean self = ownCode.equalsIgnoreCase(row.author());
         if (row.recalled()) {
             appendRecalledNotice(row, self);
@@ -2984,16 +3241,14 @@ public final class MainActivity extends Activity {
         line.setClipToPadding(false);
         line.setPadding(dp(2), 0, dp(2), 0);
         LinearLayout.LayoutParams linePosition = new LinearLayout.LayoutParams(-1, -2);
-        linePosition.topMargin = dp(9);
+        linePosition.topMargin = dp(joined ? RUN_GAP : TURN_GAP);
         messages.addView(line, linePosition);
 
         LinearLayout cluster = column();
         cluster.setGravity(self ? Gravity.END : Gravity.START);
         line.addView(cluster, new LinearLayout.LayoutParams(-2, -2));
         if (active.group() && !self) addSpaced(cluster, label(row.authorName(), 12, MUTED), 0);
-        int availableWidth = messages.getWidth();
-        if (availableWidth == 0) availableWidth = getResources().getDisplayMetrics().widthPixels - dp(36);
-        int bubbleWidth = Math.min(dp(420), Math.round(availableWidth * 0.82f));
+        int bubbleWidth = bubbleWidth();
 
         if (row.imageSize() > 0) {
             int imageWidth = Math.min(dp(184), bubbleWidth);
@@ -3018,13 +3273,12 @@ public final class MainActivity extends Activity {
             bubble.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
             bubble.setMaxWidth(bubbleWidth);
             bubble.setLineSpacing(dp(3), 1f);
-            bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
-            GradientDrawable shape = self ? surface(BUBBLE_SELF, 18) : card(WHITE, 18);
-            float outer = dp(18);
-            float start = self ? outer : dp(5);
-            float end = self ? dp(5) : outer;
-            shape.setCornerRadii(new float[]{outer, outer, outer, outer, end, end, start, start});
-            bubble.setBackground(shape);
+            bubble.setPadding(dp(13), dp(8), dp(13), dp(8));
+            // Received: a glass card (three-quarter card colour, hairline). Sent: the accent, a
+            // little lighter at the top. Both on the controls' continuous corner.
+            bubble.setBackground(self
+                    ? new SquircleDrawable(BUBBLE_SELF, dp(16), 0, 0, 0, 0f, 0f, lighten(BUBBLE_SELF, 0.1f))
+                    : new SquircleDrawable(glassFill(), dp(16), 0, 0, OUTLINE, dp(1)));
             if (!row.recalled()) {
                 Contact peer = active;
                 bubble.setOnLongClickListener(anchor -> {
@@ -3034,9 +3288,11 @@ public final class MainActivity extends Activity {
             }
             cluster.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
         }
-        String timestamp = messageTime(row, self);
-        if (!timestamp.isEmpty()) {
-            TextView time = label(timestamp, 11, MUTED);
+        // Times live in the marks between turns now; under a bubble only what needs saying:
+        // sending, failed (tap to retry), edited. Own messages always get the line, hidden while
+        // empty, so a later delivery update has somewhere to land.
+        if (self || row.revision() > 0) {
+            TextView time = label("", 11, MUTED);
             setMessageStatus(time, row, self);
             LinearLayout.LayoutParams timePosition = new LinearLayout.LayoutParams(-2, -2);
             timePosition.topMargin = dp(3);
@@ -3046,6 +3302,14 @@ public final class MainActivity extends Activity {
             if (self) visibleMessageTimes.put(messageKey(row), time);
         }
         if (line instanceof MessageArrival arrival) arrival.play(cluster);
+    }
+
+    private static String statusNote(ChatMessage row, boolean self) {
+        List<String> parts = new ArrayList<>();
+        if (row.revision() > 0) parts.add("已编辑");
+        if (self && "sending".equals(row.delivery())) parts.add("发送中");
+        if (self && "failed".equals(row.delivery())) parts.add("未发送，点此重试");
+        return String.join(" · ", parts);
     }
 
     private String messageTime(ChatMessage row, boolean includeDelivery) {
@@ -3060,7 +3324,9 @@ public final class MainActivity extends Activity {
 
     private void setMessageStatus(TextView time, ChatMessage row, boolean self) {
         boolean retry = self && "failed".equals(row.delivery());
-        time.setText(messageTime(row, self));
+        String note = statusNote(row, self);
+        time.setText(note);
+        time.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
         time.setTextColor(retry ? DANGER : MUTED);
         time.setOnClickListener(retry ? view -> sendPendingText(row.id()) : null);
         time.setClickable(retry);
@@ -3075,7 +3341,8 @@ public final class MainActivity extends Activity {
 
     private PopupWindow chatPopup(View content, int width) {
         PopupWindow popup = new PopupWindow(content, dp(width), -2, true);
-        popup.setBackgroundDrawable(card(WHITE, 16));
+        // Rows are inset 5dp, so the frame's corner is the rows' plus 5: the curves stay parallel.
+        popup.setBackgroundDrawable(new SquircleDrawable(WHITE, dp(CONTROL_RADIUS + 5), 0, 0, OUTLINE, dp(1)));
         popup.setElevation(dp(9));
         popup.setOutsideTouchable(true);
         return popup;
@@ -3083,6 +3350,7 @@ public final class MainActivity extends Activity {
 
     private void showChatPopup(PopupWindow popup, View anchor, int gravity) {
         View content = popup.getContentView();
+        if (content instanceof LinearLayout rows) styleMenuRows(rows);
         content.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         Rect frame = new Rect();
@@ -3249,7 +3517,17 @@ public final class MainActivity extends Activity {
                 }
                 displayed = tool;
                 contents.removeAllViews();
-                if (tool == ComposerTool.EMOJI) addEmojiGrid();
+                boolean emoji = tool == ComposerTool.EMOJI;
+                // Emoji take the composer's width; the two attachment choices only need a small bar
+                // over the paperclip, framed like the message menu (rows inset 5dp, corner 12 + 5).
+                FrameLayout.LayoutParams placement = (FrameLayout.LayoutParams) panel.getLayoutParams();
+                placement.width = emoji ? LayoutParams.MATCH_PARENT : LayoutParams.WRAP_CONTENT;
+                placement.gravity = Gravity.BOTTOM | Gravity.START;
+                panel.setLayoutParams(placement);
+                int pad = dp(emoji ? 8 : 5);
+                contents.setPadding(pad, pad, pad, pad);
+                panel.setBackground(new SquircleDrawable(WHITE, dp(emoji ? 21 : CONTROL_RADIUS + 5), 0, 0, OUTLINE, dp(1)));
+                if (emoji) addEmojiGrid();
                 else addAttachmentOptions();
                 panel.scrollTo(0, 0);
             }
@@ -3276,10 +3554,8 @@ public final class MainActivity extends Activity {
             ValueAnimator previous = motion;
             motion = null;
             if (previous != null) previous.cancel();
-            attachmentButton.setBackground(selected == ComposerTool.ATTACHMENT
-                    ? ripple(surface(TINT, 14), false) : controlBackground(false));
-            emojiButton.setBackground(selected == ComposerTool.EMOJI
-                    ? ripple(surface(TINT, 14), false) : controlBackground(false));
+            attachmentButton.setBackground(iconBackground(false));
+            emojiButton.setBackground(iconBackground(false));
             if (extent == target) {
                 if (target == 0f) setVisibility(View.GONE);
                 return;
@@ -3308,11 +3584,20 @@ public final class MainActivity extends Activity {
             positionPanel();
         }
 
+        /** The composer's top edge in this overlay's coordinates; both fill the chat body. */
+        private int composerTop() {
+            int top = 0;
+            for (View view = composer; view != null && view.getParent() != chatBody; view = (View) view.getParent()) {
+                top += view.getTop();
+            }
+            return top;
+        }
+
         private void positionPanel() {
             View source = displayed == ComposerTool.EMOJI ? emojiButton : attachmentButton;
             panel.setPivotX(source.getLeft() + source.getWidth() * .5f);
             panel.setPivotY(panel.getHeight());
-            panel.setTranslationY(composer.getTop() - getHeight() - dp(6) + dp(8) * (1 - extent));
+            panel.setTranslationY(composerTop() - getHeight() - dp(6) + dp(8) * (1 - extent));
             panel.setScaleX(.975f + .025f * extent);
             panel.setScaleY(.94f + .06f * extent);
             panel.setAlpha(extent);
@@ -3320,7 +3605,7 @@ public final class MainActivity extends Activity {
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                if (selected == null || event.getY() >= composer.getTop()) return false;
+                if (selected == null || event.getY() >= composerTop()) return false;
                 if (event.getY() < panel.getY() || event.getY() > panel.getY() + panel.getHeight()) {
                     hide();
                     return true;
@@ -3359,14 +3644,17 @@ public final class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(MainActivity.this);
             if (imagesAvailable) addAttachmentOption(row, "图片", R.drawable.ic_photo, true);
             if (filesAvailable) addAttachmentOption(row, "文件", R.drawable.ic_document, false);
-            contents.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            contents.addView(row, new LinearLayout.LayoutParams(-2, -2));
         }
 
+        /** One 48dp-tall choice, icon beside its name; no tile at rest, like a menu row. */
         private void addAttachmentOption(LinearLayout row, String name, int icon, boolean image) {
-            LinearLayout option = column();
-            option.setGravity(Gravity.CENTER);
-            option.setBackground(ripple(surface(TINT, 13), false));
-            option.setMinimumHeight(dp(74));
+            LinearLayout option = new LinearLayout(MainActivity.this);
+            option.setGravity(Gravity.CENTER_VERTICAL);
+            option.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_ACCENT), null,
+                    new SquircleDrawable(Color.WHITE, dp(CONTROL_RADIUS))));
+            option.setMinimumHeight(dp(48));
+            option.setPadding(dp(12), 0, dp(14), 0);
             option.setContentDescription(name);
             option.setFocusable(true);
             option.setOnClickListener(view -> {
@@ -3376,15 +3664,14 @@ public final class MainActivity extends Activity {
             graphic.setImageResource(icon);
             graphic.setImageTintList(ColorStateList.valueOf(ACCENT));
             graphic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            option.addView(graphic, new LinearLayout.LayoutParams(dp(24), dp(24)));
+            option.addView(graphic, new LinearLayout.LayoutParams(dp(20), dp(20)));
             TextView title = label(name, 14, ACCENT);
             title.setTypeface(mediumFont);
-            title.setGravity(Gravity.CENTER);
             title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addSpaced(option, title, 5);
-            LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(0, -2, 1);
-            if (row.getChildCount() > 0) position.setMarginStart(dp(8));
-            row.addView(option, position);
+            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+            gap.setMarginStart(dp(8));
+            option.addView(title, gap);
+            row.addView(option, new LinearLayout.LayoutParams(-2, -2));
         }
     }
 
@@ -4142,12 +4429,12 @@ public final class MainActivity extends Activity {
 
         if (!lanMode) {
             LinearLayout accountCard = settingsCard();
-            accountCard.addView(settingsActionRow("编辑个人资料与签名",
+            accountCard.addView(settingsPageRow("编辑个人资料与签名",
                     ownBio.isEmpty() ? "设置昵称与个性签名，显示在聊天顶栏" : ownBio,
                     () -> openProfile(ownCode, this::showSettings)));
             if (recoveryBackupAvailable) {
                 accountCard.addView(settingsDivider());
-                accountCard.addView(settingsActionRow("聊天记录恢复码", "生成或恢复云端加密聊天记录备份", this::showRecoveryBackup));
+                accountCard.addView(settingsPageRow("聊天记录恢复码", "生成或恢复云端加密聊天记录备份", this::showRecoveryBackup));
             }
             addSpaced(options, accountCard, 10);
         }
@@ -4199,7 +4486,7 @@ public final class MainActivity extends Activity {
                 }));
         if (!lanMode && (botSettingsAvailable || botPlatformAvailable)) {
             behaviorCard.addView(settingsDivider());
-            behaviorCard.addView(settingsActionRow("机器人设置", "配置 AI 助手接入与账号人格", this::showBotSettings));
+            behaviorCard.addView(settingsPageRow("机器人设置", "配置 AI 助手接入与账号人格", this::showBotSettings));
         }
         addSpaced(options, behaviorCard, 12);
 
@@ -4240,7 +4527,7 @@ public final class MainActivity extends Activity {
         aboutCard.addView(settingsDivider());
         aboutCard.addView(settingsInfoRow("默认更新源", savedUpdateSource().label()));
         aboutCard.addView(settingsDivider());
-        aboutCard.addView(settingsActionRow("检查更新", "查看新版本发布说明或切换更新源", this::showUpdates));
+        aboutCard.addView(settingsPageRow("检查更新", "查看新版本发布说明或切换更新源", this::showUpdates));
         addSpaced(options, aboutCard, 8);
 
         // 6. 危险操作
@@ -4343,6 +4630,11 @@ public final class MainActivity extends Activity {
     private LinearLayout settingsActionRow(String titleText, String subtitleText, Runnable action) {
         TextView subtitleView = (subtitleText != null && !subtitleText.isEmpty()) ? label(subtitleText, 12, MUTED) : null;
         return settingsActionRowWithHint(titleText, subtitleView, action);
+    }
+
+    /** A settings row that opens a page of its own, which grows out of the row (opensPage). */
+    private LinearLayout settingsPageRow(String titleText, String subtitleText, Runnable open) {
+        return opensPage(settingsActionRow(titleText, subtitleText, null), "settings:" + titleText, 14, 0, open);
     }
 
     private LinearLayout settingsSwitchRow(String titleText, String subtitleText, boolean checked,
@@ -5571,8 +5863,6 @@ public final class MainActivity extends Activity {
     private static final String PREF_LAN_SERVER = "lan_server_endpoint";
     private static final String PREF_LAN_DEVICE_SECRET = "lan_device_secret";
     private static final String PREF_UPDATE_SOURCE = "update_source";
-    /** 主题切换重建 Activity 后，下一次进入主页时改回设置页。 */
-    private static boolean reopenSettingsAfterRecreate;
 
     /** 新文字：fade（淡入，默认）/ instant（直接出现）。 */
     private boolean fadeInNewText() {
@@ -5616,10 +5906,33 @@ public final class MainActivity extends Activity {
     private View themeSlider() {
         return segmentedSlider(PREF_THEME, "system", new String[]{"system", "light", "dark"},
                 new String[]{"跟随系统", "浅色", "深色"}, () -> {
-                    // 主题在 attachBaseContext 定稿，重建 Activity 让资源与对话框配色一起切过去。
-                    reopenSettingsAfterRecreate = true;
-                    recreate();
+                    // 原地换肤：重建 Activity 会断开连接、经过登录页再恢复，所以只换资源配置、
+                    // 配色和窗口颜色，再重画设置页；连接与会话状态都不动。
+                    applyThemeInPlace();
+                    showSettings();
                 });
+    }
+
+    /**
+     * Applies the saved theme to this running activity: the resources' night mode (dialog styles
+     * and night colours resolve from it, as attachBaseContext sets it at launch), the theme's
+     * attributes, the palette every page is built from, and the window colours.
+     */
+    @SuppressWarnings("deprecation")
+    private void applyThemeInPlace() {
+        String theme = preferences().getString(PREF_THEME, "system");
+        int systemNight = android.content.res.Resources.getSystem().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        int night = "dark".equals(theme) ? Configuration.UI_MODE_NIGHT_YES
+                : "light".equals(theme) ? Configuration.UI_MODE_NIGHT_NO
+                : systemNight;
+        Configuration configuration = new Configuration(getResources().getConfiguration());
+        configuration.uiMode = (configuration.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | night;
+        getResources().updateConfiguration(configuration, getResources().getDisplayMetrics());
+        getTheme().applyStyle(R.style.LanChatTheme, true);
+        applyPalette(night == Configuration.UI_MODE_NIGHT_YES);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(PAPER));
+        getWindow().setStatusBarColor(PAPER);
+        getWindow().setNavigationBarColor(PAPER);
     }
 
     /** 带小标题的滑块行：标题 14px，滑块距标题 6px。 */
@@ -6304,6 +6617,14 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout newPage(int direction, boolean slideFromLeftEdge) {
+        // A page change takes the keyboard with it: the field it was typing into is leaving the
+        // screen (the chat's back arrow used to land on the list with the keyboard still up).
+        // A page that wants typing focuses its own field afterwards.
+        View typing = getCurrentFocus();
+        if (typing != null) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(typing.getWindowToken(), 0);
+            typing.clearFocus();
+        }
         LinearLayout result = column();
         result.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{TINT, PAPER, PAPER}));
@@ -6325,7 +6646,8 @@ public final class MainActivity extends Activity {
                 Insets insets = windowInsets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 int bottom = dp(10) + insets.bottom;
                 boolean stickToLatest = result.getPaddingBottom() != bottom
-                        && active != null && chatBody != null && chatBody.getParent() == result && scroll.following;
+                        && active != null && chatBody != null && chatBody.getParent() instanceof ChatStage stage
+                        && stage.getParent() == result && scroll.following;
                 result.setPadding(dp(16) + insets.left, dp(8) + insets.top, dp(16) + insets.right, bottom);
                 if (stickToLatest) followConversation(false, 0, true, 0);
             }
@@ -6336,29 +6658,35 @@ public final class MainActivity extends Activity {
             screen = new FrameLayout(this);
             setContentView(screen);
         }
+        // A transform still running finishes at once (its end removes the page it left).
+        if (pageMotion != null) pageMotion.end();
+        pageMotion = null;
         View previous = screen.getChildCount() == 0 ? null : screen.getChildAt(screen.getChildCount() - 1);
-        if (direction != 0 && previous != null && previous.isLaidOut()) {
+        boolean live = previous != null && previous.isLaidOut();
+        // Opened from a card: grow out of it. The tap arms the card; a page that takes a server
+        // round trip to build (a profile) still counts if it comes within a few seconds.
+        View card = armedCard;
+        armedCard = null;
+        if (card != null && !(live && card.isLaidOut() && card.isAttachedToWindow()
+                && SystemClock.uptimeMillis() - armedAt < 3000 && ContainerMotion.find(previous, card.getTransitionName()) == card)) {
+            card = null;
+        }
+        String returnTo = pageOrigin;
+        pageOrigin = card == null ? null : card.getTransitionName();
+        if (live && (card != null || returnTo != null || direction != 0)) {
             while (screen.getChildCount() > 1) {
                 screen.getChildAt(0).animate().cancel();
                 screen.removeViewAt(0);
             }
             previous.animate().cancel();
             previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            result.setTranslationX(slideFromLeftEdge ? -previous.getWidth() : direction * dp(20));
-            result.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                @Override public boolean onPreDraw() {
-                    result.getViewTreeObserver().removeOnPreDrawListener(this);
-                    result.postOnAnimation(() -> {
-                        if (screen.getChildAt(screen.getChildCount() - 1) != result) return;
-                        if (!slideFromLeftEdge) {
-                            previous.animate().translationX(-direction * dp(8)).setDuration(MOTION_OPEN).setInterpolator(ARRIVE).start();
-                        }
-                        result.animate().translationX(0).setDuration(slideFromLeftEdge ? MOTION_ENTER : MOTION_OPEN).setInterpolator(ARRIVE)
-                                .withEndAction(() -> screen.removeView(previous)).start();
-                    });
-                    return true;
-                }
-            });
+            if (card != null) {
+                growFrom(card, previous, result);
+            } else if (returnTo != null) {
+                shrinkInto(returnTo, previous, result, direction, slideFromLeftEdge);
+            } else {
+                slideIn(previous, result, direction, slideFromLeftEdge);
+            }
         } else {
             for (int index = screen.getChildCount() - 1; index >= 0; index--) {
                 screen.getChildAt(index).animate().cancel();
@@ -6370,6 +6698,98 @@ public final class MainActivity extends Activity {
         result.requestFocus();
         result.requestApplyInsets();
         return result;
+    }
+
+    /**
+     * Taps on [card] open a page that grows out of it (newPage), and that page shrinks back into
+     * the card named [key] on the page it returns to. [radiusDp] and [insetDp] describe the card's
+     * drawn shape (a control's tile sits inset in its touch box).
+     */
+    private <T extends View> T opensPage(T card, String key, int radiusDp, int insetDp, Runnable open) {
+        card.setTransitionName(key);
+        cardShapes.put(key, new float[]{dp(radiusDp), dp(insetDp)});
+        card.setOnClickListener(view -> {
+            armedCard = view;
+            armedAt = SystemClock.uptimeMillis();
+            open.run();
+        });
+        return card;
+    }
+
+    private float[] cardShape(String key) {
+        float[] shape = cardShapes.get(key);
+        return shape != null ? shape : new float[]{dp(17), 0f};
+    }
+
+    private boolean onTop(View child) {
+        return screen.getChildCount() > 0 && screen.getChildAt(screen.getChildCount() - 1) == child;
+    }
+
+    /** Container transform: [result] grows out of [card] on [previous], then [previous] goes. */
+    private void growFrom(View card, View previous, LinearLayout result) {
+        float[] shape = cardShape(card.getTransitionName());
+        RectF from = ContainerMotion.bounds(card, screen, shape[1]);
+        Picture picture = ContainerMotion.snapshot(card, shape[1]);
+        result.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                result.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (!onTop(result) || previous.getParent() != screen) return true;
+                pageMotion = ContainerMotion.expand(result, previous, from, shape[0], picture,
+                        Math.round(from.width()), WHITE, () -> screen.removeView(previous));
+                return true;
+            }
+        });
+    }
+
+    /**
+     * Going back from a page that grew out of a card: [previous] shrinks into the card named [key]
+     * on [result] when that card is on screen. A page without it (a list still loading, a card
+     * scrolled away) gets the plain slide for [direction], or a short fade.
+     */
+    private void shrinkInto(String key, View previous, LinearLayout result, int direction, boolean slideFromLeftEdge) {
+        // Drawn above the arriving page until it is gone.
+        previous.setTranslationZ(1f);
+        result.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                result.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (!onTop(result) || previous.getParent() != screen) return true;
+                float[] shape = cardShape(key);
+                View target = ContainerMotion.find(result, key);
+                RectF to = target != null && target.isShown() && target.getWidth() > 0
+                        ? ContainerMotion.bounds(target, screen, shape[1]) : null;
+                if (to != null && to.top >= 0 && to.bottom <= screen.getHeight()) {
+                    pageMotion = ContainerMotion.collapse(previous, result, to, shape[0],
+                            ContainerMotion.snapshot(target, shape[1]), Math.round(to.width()), WHITE,
+                            () -> screen.removeView(previous));
+                } else if (direction != 0) {
+                    previous.setTranslationZ(0f);
+                    slideIn(previous, result, direction, slideFromLeftEdge);
+                } else {
+                    previous.animate().alpha(0f).setDuration(MOTION_OPEN).setInterpolator(ARRIVE)
+                            .withEndAction(() -> screen.removeView(previous)).start();
+                }
+                return true;
+            }
+        });
+    }
+
+    /** Sideways move between pages not opened from a card. */
+    private void slideIn(View previous, LinearLayout result, int direction, boolean slideFromLeftEdge) {
+        result.setTranslationX(slideFromLeftEdge ? -previous.getWidth() : direction * dp(20));
+        result.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                result.getViewTreeObserver().removeOnPreDrawListener(this);
+                result.postOnAnimation(() -> {
+                    if (!onTop(result)) return;
+                    if (!slideFromLeftEdge) {
+                        previous.animate().translationX(-direction * dp(8)).setDuration(MOTION_OPEN).setInterpolator(ARRIVE).start();
+                    }
+                    result.animate().translationX(0).setDuration(slideFromLeftEdge ? MOTION_ENTER : MOTION_OPEN).setInterpolator(ARRIVE)
+                            .withEndAction(() -> screen.removeView(previous)).start();
+                });
+                return true;
+            }
+        });
     }
 
     private LinearLayout bar(String text) {
@@ -6392,7 +6812,8 @@ public final class MainActivity extends Activity {
         TextView avatar = label(initial.toUpperCase(Locale.ROOT), 16, ACCENT);
         avatar.setTypeface(mediumFont);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(surface(TINT, 16));
+        // Radius follows the avatar's size (36-60dp), so every avatar has the controls' curve.
+        avatar.setBackground(new SquircleDrawable(TINT, 0f, 0, 0, 0, 0f, 0.3f));
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return avatar;
     }
@@ -6445,6 +6866,8 @@ public final class MainActivity extends Activity {
         button.setPadding(dp(13), 0, dp(13), 0);
         button.setBackgroundTintList(null);
         button.setBackground(controlBackground(primary));
+        // The platform Button lifts on a shadow that its container then clips into a hard edge.
+        button.setStateListAnimator(null);
         button.setOnClickListener(view -> action.run());
         return button;
     }
@@ -6458,7 +6881,7 @@ public final class MainActivity extends Activity {
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setImageTintList(controlInk(primary));
         button.setBackgroundTintList(null);
-        button.setBackground(controlBackground(primary));
+        button.setBackground(iconBackground(primary));
         button.setPadding(0, 0, 0, 0);
         button.setOnClickListener(view -> action.run());
         return button;
@@ -6469,11 +6892,44 @@ public final class MainActivity extends Activity {
                 new int[]{DISABLED_INK, primary ? Color.WHITE : ACCENT});
     }
 
+    /**
+     * Controls are pressed in a full 48dp box but drawn smaller: the continuous-corner shape is
+     * inset (4dp, so a 40dp tile), and the ripple is masked to that shape.
+     */
+    private static final int CONTROL_INSET = 4;
+    private static final int CONTROL_RADIUS = 12;
+
     private RippleDrawable controlBackground(boolean primary) {
+        return controlBackground(primary, 0, CONTROL_INSET, CONTROL_RADIUS);
+    }
+
+    private RippleDrawable iconBackground(boolean primary) {
+        return controlBackground(primary, CONTROL_INSET, CONTROL_INSET, CONTROL_RADIUS);
+    }
+
+    private RippleDrawable controlBackground(boolean primary, int insetX, int insetY, int radius) {
+        int x = dp(insetX);
+        int y = dp(insetY);
+        float r = dp(radius);
         StateListDrawable shape = new StateListDrawable();
-        shape.addState(new int[]{-android.R.attr.state_enabled}, surface(TINT, 14));
-        shape.addState(new int[]{}, surface(primary ? ACCENT_FILL : TINT, 14));
-        return ripple(shape, primary);
+        shape.addState(new int[]{-android.R.attr.state_enabled}, new SquircleDrawable(TINT, r, x, y));
+        shape.addState(new int[]{}, new SquircleDrawable(primary ? ACCENT_FILL : TINT, r, x, y));
+        return new RippleDrawable(ColorStateList.valueOf(primary ? RIPPLE_PRIMARY : RIPPLE_ACCENT), shape,
+                new SquircleDrawable(Color.WHITE, r, x, y));
+    }
+
+    /** A plain row in a popup menu: no tile at rest, the pressed shape fills the row. */
+    private void styleMenuRows(LinearLayout rows) {
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            if (!(rows.getChildAt(i) instanceof Button row)) continue;
+            row.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_ACCENT), null,
+                    new SquircleDrawable(Color.WHITE, dp(CONTROL_RADIUS))));
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), 0, dp(14), 0);
+            LinearLayout.LayoutParams position = (LinearLayout.LayoutParams) row.getLayoutParams();
+            position.topMargin = 0;
+            row.setLayoutParams(position);
+        }
     }
 
     private EditText field(String placeholder, int inputType) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import { easeGlide } from '../../lib/easing';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { usePresence } from '../../lib/presence';
 import { createSpring, springPresets } from '../../lib/spring';
 import { ChevronDown, Copy, MessageCircle, QrCode } from 'lucide-react';
@@ -119,7 +120,13 @@ type MessageListProps = {
   onScrollAnchorChange?: (messageId: string | null) => void;
   sendAnchor?: RefObject<HTMLFormElement | null>;
   onShowJoinQr?: () => void;
+  /** Heights of the glass header and composer floating over the timeline: messages scroll under them. */
+  chromeInsets?: { top: number; bottom: number };
 };
+
+const NO_INSETS = { top: 0, bottom: 0 };
+/** pb-3 the thread always had below the last message. */
+const THREAD_TAIL_PX = 12;
 
 export function conversationKey(state: BridgeState) {
   const conversation = state.navigation.activeConversation;
@@ -154,7 +161,7 @@ function observeClientRect(instance: Virtualizer<HTMLDivElement, Element>, callb
  * - 以下为新消息 marks where unread starts (on entry) or what arrived while scrolled up
  * - only messages appended after the first snapshot animate in; history never does
  */
-export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0, restoreAnchorId, onScrollAnchorChange, sendAnchor, onShowJoinQr }: MessageListProps) {
+export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0, restoreAnchorId, onScrollAnchorChange, sendAnchor, onShowJoinQr, chromeInsets = NO_INSETS }: MessageListProps) {
   const settings = useAppSettings();
   const effectsEnabled = useResolvedEffects(settings.motionPreference, state.performance?.effectsEnabled !== false);
   const bubbleMotionEnabled = effectsEnabled && settings.chatSendEnabled;
@@ -192,6 +199,8 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
   const [atBottom, setAtBottom] = useState(true);
   // 回到底部 is a floating affordance: it may play an exit, so it stays mounted for one beat.
   const scrollButton = usePresence(!atBottom, effectsEnabled ? 120 : 0);
+  // A pill floating over the messages: clear rim, frosted middle (radius = half its 40px height).
+  const scrollButtonGlass = useGlassRefraction({ radius: 20, depth: 9, strength: 6, frost: true });
   const [newCount, setNewCount] = useState(0);
   const [dividerId, setDividerId] = useState<string | null>(null);
   const [entering, setEntering] = useState<ReadonlySet<string>>(() => new Set());
@@ -221,9 +230,18 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     getItemKey: (index) => rows[index].messageId,
     observeElementRect: observeClientRect,
     measureElement: (element) => element.getBoundingClientRect().height || estimatedRowPx,
-    scrollMargin: 0
+    // The list starts below the header's room, and a row scrolled to "start" lands under it.
+    scrollMargin: chromeInsets.top,
+    scrollPaddingStart: chromeInsets.top,
+    scrollPaddingEnd: chromeInsets.bottom
   });
   const totalVirtualSize = virtualizer.getTotalSize();
+
+  // The composer grows (a long draft, an upload card): a reader at the bottom stays at the bottom.
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (element && atBottomRef.current) element.scrollTop = element.scrollHeight;
+  }, [chromeInsets.bottom]);
 
   const checkLayout = useCallback(() => {
     const element = scrollRef.current;
@@ -323,13 +341,14 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     if (!element || !onScrollAnchorChange) return;
     const items = virtualizer.getVirtualItems();
     if (items.length === 0) return;
-    const top = items.find((item) => item.end > element.scrollTop + 1) ?? items[items.length - 1];
+    // The first message visible below the glass header, not the one blurred behind it.
+    const top = items.find((item) => item.end > element.scrollTop + chromeInsets.top + 1) ?? items[items.length - 1];
     // At the bottom the reading position is "latest": an empty anchor reopens at the bottom.
     const anchorId = atBottomRef.current ? null : (rows[top.index]?.messageId ?? null);
     if (anchorId === lastAnchorIdRef.current) return;
     lastAnchorIdRef.current = anchorId;
     onScrollAnchorChange(anchorId);
-  }, [onScrollAnchorChange, rows, virtualizer]);
+  }, [onScrollAnchorChange, rows, virtualizer, chromeInsets.top]);
 
   const scheduleAnchorReport = useCallback(() => {
     if (anchorFrameRef.current) return;
@@ -680,9 +699,11 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
       <div
         ref={scrollRef} data-testid="message-timeline" role="log" aria-label="消息时间线" aria-live="polite"
         onScroll={onScroll} onScrollEnd={onScrollEnd} onWheel={markManualScroll} onTouchStart={markManualScroll} onPointerDown={markManualScroll}
+        data-under-chrome={chromeInsets.top > 0 || chromeInsets.bottom > 0 || undefined}
         className="cirrus-history scroll-thin relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div key={key} data-thread-enter={effectsEnabled ? 'true' : undefined}
-          className="chat-column cirrus-thread relative flex min-h-full flex-col justify-end pb-3">
+          style={{ paddingTop: chromeInsets.top, paddingBottom: chromeInsets.bottom + THREAD_TAIL_PX }}
+          className="chat-column cirrus-thread relative flex min-h-full flex-col justify-end">
           {loading ? <LoadingRows /> : showWelcomeGuide && state.joinCode && activeConversation ? (
             <EmptyRoomWelcomeCard
               roomName={activeConversation.title}
@@ -736,7 +757,8 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
       {scrollButton.mounted && (
         <button type="button" onClick={scrollToBottom} data-state={scrollButton.phase}
           aria-label={newCount > 0 ? `查看 ${newCount} 条新消息` : '回到底部'} title="回到底部"
-          className="press cirrus-scroll-bottom absolute bottom-4 right-4 z-20 inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-elevated px-3.5 text-small font-medium text-ink shadow-float hover:bg-hover">
+          ref={scrollButtonGlass} style={{ bottom: chromeInsets.bottom + 16 }}
+          className="press cirrus-scroll-bottom surface-glass absolute right-4 z-20 inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-small font-medium text-ink">
           <ChevronDown size={18} aria-hidden="true" className="shrink-0 text-accent-text" />
           <span className="num">{newCount > 0 ? `${newCount > 99 ? '99+' : newCount} 条新消息` : '回到底部'}</span>
         </button>
@@ -757,7 +779,7 @@ function EmptyRoomWelcomeCard({ roomName, joinCode, onCopy, onShowQr }: {
       </div>
       <div className="w-full rounded-md border border-divider bg-bg px-4 py-3">
         <span className="block text-small text-ink-3">4 位入房码</span>
-        <strong className="num tabular-nums mt-1 block text-[36px] font-semibold leading-tight tracking-[0.25em] text-ink">
+        <strong className="num tabular-nums mt-1 block text-[36px] font-semibold leading-tight tracking-[0.2em] text-ink">
           {joinCode}
         </strong>
       </div>

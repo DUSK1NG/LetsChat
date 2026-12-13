@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { cn } from '../../lib/cn';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { presenceExitMs, useEffectsDisabled } from '../../lib/motion';
 import { usePresence } from '../../lib/presence';
 
@@ -36,6 +37,7 @@ export function Dialog({
   const isSpring = motionPreset === 'spring';
   const closing = presence.phase === 'closing';
   const block = (event: Event) => { if (!dismissible) event.preventDefault(); };
+  const glassRef = useGlassRefraction({ radius: 12, depth: 14, strength: 10, frost: true });
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (next || dismissible) onOpenChange(next); }}>
@@ -48,7 +50,7 @@ export function Dialog({
             </DialogPrimitive.Overlay>
             <div className="fixed inset-0 z-50 grid place-items-center p-4 pointer-events-none">
               <DialogPrimitive.Content asChild forceMount onEscapeKeyDown={block} onPointerDownOutside={block} onInteractOutside={block}>
-                <section
+                <section ref={glassRef}
                   data-motion-preset={reduced ? 'instant' : motionPreset}
                   data-state={presence.phase}
                   inert={closing || undefined}

@@ -1,5 +1,7 @@
 plugins {
     id 'com.android.application' version '9.5.3'
+    // AGP 9 compiles Kotlin itself (built-in Kotlin 2.2.10); the Compose compiler plugin must match it.
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
     id 'com.google.gms.google-services' version '4.4.4' apply false
 }
 
@@ -51,6 +53,8 @@ android {
     }
     buildFeatures {
         buildConfig true
+        // New UI is Compose (src/main/kotlin), hosted in the existing Java screens through ComposeView.
+        compose true
     }
 
     if (releaseKeystore != null) {
@@ -82,6 +86,12 @@ android {
 
 dependencies {
     implementation 'com.google.firebase:firebase-messaging:25.0.1'
+    // 2026.06.00 (Compose 1.11.3) is the newest BOM whose libraries still compile against
+    // compileSdk 36; 2026.09.00 and later require compileSdk 37.
+    implementation platform('androidx.compose:compose-bom:2026.06.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.activity:activity-compose:1.13.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'
     testImplementation 'androidx.test:core:1.6.1'

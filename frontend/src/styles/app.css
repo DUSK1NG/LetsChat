@@ -164,6 +164,7 @@
   }
 }
 :where(button:has(> svg:only-child)) { --button-press-scale: var(--press-icon-scale); }
+:where(.surface-glass.press) { --button-press-scale: var(--glass-press-scale); }
 
 /* ==========================================================================
    Calm Solid Surfaces vs Floating Liquid Glass Controls & Squircle Curvature
@@ -346,54 +347,12 @@
 /* ==========================================================================
    Smooth Depth-Glide View & Search Transitions (Zero Blur Jitter)
    ========================================================================== */
-.view-enter { animation: view-enter var(--dur-panel) var(--ease) both; }
+/* backwards, not both: a fill left on after the entry makes this wrapper a backdrop root and the
+   glass header/composer inside it stop frosting the messages under them (glassBackdrop.test.ts). */
+.view-enter { animation: view-enter var(--dur-panel) var(--ease) backwards; }
 @keyframes view-enter {
   from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.992); }
   to { opacity: 1; transform: none; }
-}
-/* ==========================================================================
-   波扩散转场（View Transitions API）
-   新画面以点击点为圆心扩散，旧画面被向内推开并轻微失焦——材质与转场共用
-   一套令牌，故时长由 --dur-wave 唯一定义。捕获不到快照时全部退化为直接切换。
-   ========================================================================== */
-::view-transition-group(root) {
-  animation-duration: var(--dur-wave);
-  animation-timing-function: var(--ease);
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: var(--dur-wave);
-  animation-timing-function: var(--ease);
-  animation-fill-mode: both;
-}
-::view-transition-old(root) {
-  animation-name: wave-push-out;
-}
-::view-transition-new(root) {
-  animation-name: wave-reveal;
-  clip-path: circle(0px at var(--wave-x, 50%) var(--wave-y, 50%));
-}
-@keyframes wave-reveal {
-  from {
-    clip-path: circle(0px at var(--wave-x, 50%) var(--wave-y, 50%));
-    filter: blur(6px) saturate(1.04);
-  }
-  62% { filter: blur(1px) saturate(1.01); }
-  to {
-    clip-path: circle(var(--wave-r, 150vmax) at var(--wave-x, 50%) var(--wave-y, 50%));
-    filter: none;
-  }
-}
-@keyframes wave-push-out {
-  from { opacity: 1; transform: scale(1); filter: none; }
-  to { opacity: 0; transform: scale(.985); filter: blur(3px) saturate(.94); }
-}
-/* 快照内部不再重放入场动画：否则同一段位移会被拍两次，观感变重。 */
-html[data-wave='on'] .view-enter { animation: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-effects])::view-transition-old(root),
-  html:not([data-effects])::view-transition-new(root) { animation: none !important; }
 }
 
 .chat-search-field {
@@ -438,6 +397,21 @@ html[data-wave='on'] .view-enter { animation: none; }
   corner-shape: squircle;
   transition: box-shadow 180ms var(--ease);
 }
+/* `auto` becomes a transition target, so folding parts animate to their natural size in CSS. */
+:root { interpolate-size: allow-keywords; }
+
+/* AI 思考过程：<details> 的可折叠部分按内容高度展开/收起，不量高、不跑 JS。 */
+.message-reasoning::details-content {
+  block-size: 0;
+  overflow: clip;
+  transition: block-size var(--dur-panel) var(--ease), content-visibility var(--dur-panel) allow-discrete;
+}
+.message-reasoning[open]::details-content { block-size: auto; }
+
+/* The draft field grows with its text up to the inline max-height (six lines), then scrolls. */
+@supports (field-sizing: content) {
+  .composer-input { field-sizing: content; overflow-y: auto; }
+}
 .composer-surface:focus-within {
   box-shadow:
     inset 0 1px 0 0 var(--lg-specular),
@@ -446,6 +420,11 @@ html[data-wave='on'] .view-enter { animation: none; }
 }
 
 .chat-pane { container-type: inline-size; }
+/* Messages run under the floating glass header and composer; in the thin gaps the glass leaves at
+   the window edges (header mt-2.5, composer pb-4) they fade out instead of being cut on a line. */
+.cirrus-history[data-under-chrome] {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
+}
 .chat-column {
   inline-size: min(100%, var(--chat-column-width), calc(100cqi - 2 * var(--chat-column-gutter)));
   margin-inline: auto;
@@ -926,8 +905,10 @@ html[data-chat-send='off'] .preview-enter-bubble { animation: none !important; }
   }
 }
 
-/* Reduced Transparency / High Contrast & In-App Effects Off */
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+/* Solid glass: high contrast always; otherwise <html data-glass="off">, which App resolves from the
+   毛玻璃 setting (跟随系统 follows Windows transparency effects and the effects gate, 始终开启 keeps
+   the glass). Before App writes it, the first frame follows Windows. */
+@media (prefers-contrast: more) {
   .surface-glass,
   .lg-elevated {
     background-color: var(--bg-elevated);
@@ -935,7 +916,22 @@ html[data-chat-send='off'] .preview-enter-bubble { animation: none !important; }
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-  .surface-chrome { background-color: var(--bg-sidebar); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html:not([data-glass]) .surface-glass,
+  html:not([data-glass]) .lg-elevated {
+    background-color: var(--bg-elevated);
+    background-image: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+html[data-glass='off'] .surface-glass,
+html[data-glass='off'] .lg-elevated {
+  background-color: var(--bg-elevated);
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html[data-effects='off'] *,
@@ -947,16 +943,9 @@ html[data-effects='off'] *::after {
 html[data-effects='off'] {
   --press-scale: 1;
   --press-icon-scale: 1;
+  --glass-press-scale: 1;
   --dur-press: 0ms;
   --dur-press-release: 0ms;
-}
-html[data-effects='off']::view-transition-old(root),
-html[data-effects='off']::view-transition-new(root) { animation: none !important; }
-html[data-effects='off'] .surface-glass,
-html[data-effects='off'] .lg-elevated {
-  background-color: var(--bg-elevated);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 html[data-effects='off'] .preview-caret-piece { visibility: visible; }
 html[data-effects='off'] .preview-caret-bar { left: auto; right: 0; transform: none; animation: none; opacity: 1; }
@@ -984,6 +973,7 @@ html[data-effects='off'] .cirrus-history { scroll-behavior: auto; }
   html:not([data-effects]) {
     --press-scale: 1;
     --press-icon-scale: 1;
+    --glass-press-scale: 1;
     --dur-press: 0ms;
     --dur-press-release: 0ms;
   }

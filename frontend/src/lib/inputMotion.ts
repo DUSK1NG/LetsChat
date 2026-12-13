@@ -60,6 +60,21 @@ function isSupportedField(node: EventTarget | null): node is TextField {
   return false;
 }
 
+/**
+ * The field's padding box, which the mirrors (carrying the field's padding) are laid over.
+ * Chromium reports an <input>'s clientLeft / clientWidth for its inner editor, inside the side
+ * padding (a 1px border and 12px padding give clientLeft 13); a textarea's are the padding box.
+ */
+function paddingBox(field: TextField, style: CSSStyleDeclaration) {
+  const border = parseFloat(style.borderLeftWidth) || 0;
+  const inner = field.clientLeft - border;
+  if (inner <= 0) return { left: field.clientLeft, width: field.clientWidth };
+  return {
+    left: border,
+    width: field.clientWidth + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+  };
+}
+
 function segmentList(str: string): string[] {
   if (!str) return [];
   if (graphemes) return [...graphemes.segment(str)].map((segment) => segment.segment);
@@ -93,13 +108,14 @@ function spawnWholeDissolveGhost(field: TextField, textValue: string, inkColor: 
   if (bounds.width <= 0 || bounds.height <= 0) return;
   const curStyle = getComputedStyle(field);
   const isTextarea = field instanceof HTMLTextAreaElement;
+  const box = paddingBox(field, curStyle);
   const ghostOverlay = document.createElement('div');
   ghostOverlay.className = 'input-motion-overlay';
   ghostOverlay.setAttribute('aria-hidden', 'true');
   Object.assign(ghostOverlay.style, {
-    left: `${bounds.left + field.clientLeft}px`,
+    left: `${bounds.left + box.left}px`,
     top: `${bounds.top + field.clientTop}px`,
-    width: `${field.clientWidth}px`,
+    width: `${box.width}px`,
     height: `${field.clientHeight}px`
   });
   const ghostText = document.createElement('div');
@@ -114,7 +130,7 @@ function spawnWholeDissolveGhost(field: TextField, textValue: string, inkColor: 
     const padT = parseFloat(curStyle.paddingTop) || 0;
     const padB = parseFloat(curStyle.paddingBottom) || 0;
     const lh = `${Math.max(14, field.clientHeight - padT - padB)}px`;
-    ghostText.style.width = 'auto';
+    ghostText.style.width = `${box.width}px`;
     ghostText.style.height = `${field.clientHeight}px`;
     ghostText.style.whiteSpace = 'pre';
     ghostText.style.lineHeight = lh;
@@ -405,8 +421,9 @@ function motionForField(
       const padT = parseFloat(curStyle.paddingTop) || 0;
       const padB = parseFloat(curStyle.paddingBottom) || 0;
       const lh = `${Math.max(14, clientHeight - padT - padB)}px`;
+      // The whole padding box, so text-align (centred code boxes) lays the mirror out like the field.
       for (const el of [mirror, exits, probeMirror]) {
-        el.style.width = 'auto';
+        el.style.width = `${clientWidth}px`;
         el.style.height = `${clientHeight}px`;
         el.style.whiteSpace = 'pre';
         el.style.lineHeight = lh;
@@ -456,9 +473,9 @@ function motionForField(
   // Guide §3.7: Strict Read phase -> Write phase inside a single rAF.
   const readPlan = (): FramePlan => {
     if (disposed || document.hidden || isForcedColors() || !inView) return { ok: false };
-    const { clientWidth, clientHeight, clientLeft, clientTop, scrollLeft, scrollTop, selectionStart, selectionEnd } = field;
+    const { clientHeight, clientTop, scrollLeft, scrollTop, selectionStart, selectionEnd } = field;
     const ok = deepActiveElement() === field
-      && clientWidth > 0
+      && field.clientWidth > 0
       && clientHeight > 0
       && selectionStart !== null
       && selectionStart === selectionEnd
@@ -470,6 +487,7 @@ function motionForField(
       return { ok: false };
     }
     const curStyle = getComputedStyle(field);
+    const { left: clientLeft, width: clientWidth } = paddingBox(field, curStyle);
     const styleVals = textProperties.map((p) => curStyle.getPropertyValue(p));
     const isTextarea = field instanceof HTMLTextAreaElement;
     const password = isPasswordField(field);

@@ -58,6 +58,10 @@ describe('SettingsPage UI/UX v2', () => {
     fireEvent.click(screen.getByRole('button', { name: '通透' }));
     expect(getAppSettings().frost).toBe(15);
 
+    const glass = screen.getByRole('radiogroup', { name: '毛玻璃' });
+    fireEvent.click(within(glass).getByRole('radio', { name: '始终开启' }));
+    expect(getAppSettings().glass).toBe('on');
+
     // Live material & bubble preview reacts immediately inside Appearance
     const preview = screen.getByTestId('appearance-live-preview');
     expect(preview.querySelector('.surface-glass')).not.toBeNull();

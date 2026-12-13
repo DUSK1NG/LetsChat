@@ -92,7 +92,8 @@
   --danger-icon-out: #B03B31;
   --danger-surface: rgba(196, 69, 58, 0.08);
   --danger-border: rgba(176, 59, 49, 0.35);
-  --warning: #B8801C;
+  /* 用作 text-small 提示文字：#fafafa 上 4.9:1、--bg-hover 上 4.59:1（原 #B8801C 只有 3.28:1，不达 AA 4.5）。 */
+  --warning: #906414;
   --muted-badge: #c9c4b9;
 
   /* 独立文件类型卡片图标色板 */
@@ -156,11 +157,12 @@
   --dur-press: calc(80ms * var(--motion-scale));
   --dur-press-release: calc(250ms * var(--motion-scale));
   --dur-stream-fade: calc(240ms * var(--motion-scale));
-  --dur-wave: calc(460ms * var(--motion-scale));
   --period-sweep: 2000ms;
   --period-wash-hue: 4000ms;
   --press-scale: .97;
   --press-icon-scale: .92;
+  /* 浮在内容上的玻璃按钮按下时鼓起而不是缩小（Liquid Glass 的 press）。 */
+  --glass-press-scale: 1.04;
   --ease: cubic-bezier(.22, 1, .36, 1);
   --ease-exit: cubic-bezier(.45, 0, .8, .55);
   --ease-settle: cubic-bezier(.2, .9, .3, 1);
@@ -199,8 +201,9 @@
 /* 气泡圆角与消息字号三档 */
 html[data-bubble-radius='small'] { --radius-bubble: 10px; --radius-bubble-tail: 3px; }
 html[data-bubble-radius='large'] { --radius-bubble: 22px; --radius-bubble-tail: 7px; }
-html[data-message-size='small'] { --message-font-size: 13px; }
-html[data-message-size='large'] { --message-font-size: 16px; }
+/* rem, not px: the reader's system text size scales the chat as well (13px / 16px at 100%). */
+html[data-message-size='small'] { --message-font-size: 0.8125rem; }
+html[data-message-size='large'] { --message-font-size: 1rem; }
 
 /* ==========================================================================
    深色模式：烟熏黑曜石通透玻璃（绝不发白、绝不发灰）

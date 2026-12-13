@@ -220,4 +220,15 @@ describe('ConversationSidebar', () => {
     expect(within(screen.getByRole('button', { name: 'room-study' })).getByText('4 人')).toBeInTheDocument();
     resetMessageScent();
   });
+
+  it('shows the last message the bridge publishes, so a conversation not opened this session still has one', () => {
+    renderSidebar({
+      ...sidebarState,
+      directMessages: [{ displayName: 'Bob', userCode: 'B002', unreadCount: 1, lastMessagePreview: '明天见' }]
+    }, { filter: 'direct' });
+
+    const bob = screen.getByRole('button', { name: 'direct-bob' });
+    expect(within(bob).getByText('明天见')).toBeInTheDocument();
+    expect(within(bob).getByText('明天见').closest('[title]')?.getAttribute('title')).toBe('#B002');
+  });
 });

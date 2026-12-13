@@ -12,6 +12,8 @@ export type NewTextMotion = 'fade' | 'instant';
 export type BubbleMotion = 'flight' | 'grow' | 'rise' | 'pop';
 export type StatusMotion = 'sweep' | 'wash';
 export type ScrollMotion = 'smooth' | 'jump';
+/** Frosted glass: follow Windows' transparency effects (and the motion setting), or always on. */
+export type GlassPreference = 'system' | 'on';
 /** Where the desktop app looks for updates: GitHub releases, or the mirror for networks that cannot reach it. */
 export type UpdateSource = 'github' | 'mirror';
 
@@ -21,6 +23,7 @@ export type AppSettings = {
   accent: AccentPreset;
   card: ColorCard;
   frost: number;
+  glass: GlassPreference;
   messageSize: SizePreference;
   bubbleRadius: SizePreference;
   motionPreference: MotionPreference;
@@ -90,6 +93,7 @@ const defaults: AppSettings = {
   accent: 'orange',
   card: 'terracotta',
   frost: 38,
+  glass: 'system',
   messageSize: 'medium',
   bubbleRadius: 'medium',
   motionPreference: 'system',
@@ -119,6 +123,7 @@ const newTextMotions: NewTextMotion[] = ['fade', 'instant'];
 const bubbleMotions: BubbleMotion[] = ['flight', 'grow', 'rise', 'pop'];
 const statusMotions: StatusMotion[] = ['sweep', 'wash'];
 const scrollMotions: ScrollMotion[] = ['smooth', 'jump'];
+const glassPreferences: GlassPreference[] = ['system', 'on'];
 const updateSources: UpdateSource[] = ['github', 'mirror'];
 
 /** Resolves whether UI animations/effects should play, allowing explicit in-app override over OS reduced motion. */
@@ -132,6 +137,24 @@ export function resolveEffectiveEffects(
   if (preference === 'on') return true;
   return !systemReducedMotion;
 }
+
+/**
+ * Whether glass surfaces are frosted (blur + refraction) or drawn solid. "system" follows Windows'
+ * transparency effects and the motion gate; "on" keeps the glass either way. The performance
+ * profile turning effects off (software rendering, a weak GPU) wins in both.
+ */
+export function resolveGlass(
+  preference: GlassPreference,
+  performanceEffectsEnabled: boolean,
+  effectsOn: boolean,
+  systemReducedTransparency: boolean
+): boolean {
+  if (!performanceEffectsEnabled) return false;
+  if (preference === 'on') return true;
+  return effectsOn && !systemReducedTransparency;
+}
+
+export const REDUCED_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce)';
 
 /** Reactive effective motion gate shared by App, MessageList, and Settings. */
 export function useResolvedEffects(preference: MotionPreference, performanceEffectsEnabled: boolean): boolean {
@@ -228,6 +251,7 @@ function sanitize(raw: Partial<AppSettings> & Record<string, unknown>, previous?
     accent,
     card,
     frost: raw.frost === undefined ? defaults.frost : clampFrost(raw.frost),
+    glass: typeof raw.glass === 'string' && glassPreferences.includes(raw.glass as GlassPreference) ? raw.glass as GlassPreference : defaults.glass,
     messageSize: typeof raw.messageSize === 'string' && sizes.includes(raw.messageSize as SizePreference) ? raw.messageSize as SizePreference : defaults.messageSize,
     bubbleRadius: typeof raw.bubbleRadius === 'string' && sizes.includes(raw.bubbleRadius as SizePreference) ? raw.bubbleRadius as SizePreference : defaults.bubbleRadius,
     motionPreference,

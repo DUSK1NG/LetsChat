@@ -19,8 +19,7 @@ export function FilterTabs({ value, onValueChange, counts }: { value: Conversati
     if (next) onValueChange(next as ConversationFilter);
   }, [onValueChange]);
   useHorizontalGlassLens(listRef, value, '[role="tab"]', selectByEl);
-  const thumbRef = useRef<HTMLSpanElement>(null);
-  useGlassRefraction(thumbRef, { radius: 12, depth: 7, strength: 5 });
+  const thumbRef = useGlassRefraction({ radius: 12, depth: 7, strength: 5 });
 
   return (
     <Tabs value={value} onValueChange={(next) => onValueChange(next as ConversationFilter)}>

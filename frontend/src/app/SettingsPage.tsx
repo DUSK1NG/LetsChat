@@ -6,10 +6,12 @@ import type { BridgeState, ChatBridgeClient, CommandResult } from '../bridge/typ
 import {
   colorCardLabels,
   colorCards,
+  REDUCED_TRANSPARENCY_QUERY,
   saveAppSettings,
   useAppSettings,
   useResolvedEffects,
   type AppSettings,
+  type GlassPreference,
   type SizePreference,
   type ThemePreference
 } from '../state/appSettings';
@@ -20,6 +22,7 @@ import { Button } from '../components/ui/button';
 import { SegmentedRadio, Select, Switch } from '../components/ui/controls';
 import { useVerticalGlassLens } from '../components/ui/glassLens';
 import { IconButton } from '../components/ui/icon-button';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { cn } from '../lib/cn';
 import { useGlassRefraction } from '../lib/glassRefraction';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
@@ -56,6 +59,10 @@ const themeOptions: { value: ThemePreference; label: string }[] = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' }
 ];
+const glassOptions: { value: GlassPreference; label: string }[] = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'on', label: '始终开启' }
+];
 const messageSizeOptions: { value: SizePreference; label: string }[] = [
   { value: 'small', label: '小' },
   { value: 'medium', label: '中' },
@@ -77,6 +84,13 @@ const modeLabels: Record<string, string> = { Automatic: '自动', High: '高性�
 export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManualUpdateFound }: SettingsPageProps) {
   const settings = useAppSettings();
   const effectiveEffects = useResolvedEffects(settings.motionPreference, state.performance?.effectsEnabled !== false);
+  const systemReducedTransparency = useMediaQuery(REDUCED_TRANSPARENCY_QUERY);
+  // Why the glass is drawn solid right now, when it is.
+  const glassHint = state.performance?.effectsEnabled === false ? '性能模式已关闭特效，当前为实色'
+    : settings.glass === 'on' ? undefined
+    : systemReducedTransparency ? 'Windows 已关闭透明效果，当前为实色'
+    : !effectiveEffects ? '动态效果已减弱，当前为实色'
+    : undefined;
   const [category, setCategory] = useState<Category>('account');
   const navListRef = useRef<HTMLUListElement>(null);
   const update = useCallback(<K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
@@ -88,8 +102,7 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
     if (next) setCategory(next);
   }, []);
   useVerticalGlassLens(navListRef, category, 'button[data-cat]', selectCategoryFromEl);
-  const navThumbRef = useRef<HTMLSpanElement>(null);
-  useGlassRefraction(navThumbRef, { radius: 14, depth: 8, strength: 6 });
+  const navThumbRef = useGlassRefraction({ radius: 14, depth: 8, strength: 6 });
 
   const visibleCategories = categories.filter((item) => item.id !== 'bot' || state.edition === 'online');
   const current = visibleCategories.find((item) => item.id === category) ?? visibleCategories[0];
@@ -162,6 +175,9 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
                       );
                     })}
                   </div>
+                </Row>
+                <Row label="毛玻璃" hint={glassHint}>
+                  <SegmentedRadio label="毛玻璃" value={settings.glass} onValueChange={(value) => update('glass', value)} options={glassOptions} />
                 </Row>
                 <Row label="毛玻璃毛度">
                   <div className="flex items-center gap-3">

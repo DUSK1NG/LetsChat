@@ -65,8 +65,7 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
   const searchRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const wasSearchOpen = useRef(searchOpen);
-  const headerRef = useRef<HTMLElement>(null);
-  useGlassRefraction(headerRef, { radius: 20, depth: 14, strength: 10, frost: true });
+  const headerRef = useGlassRefraction({ radius: 20, depth: 14, strength: 10, frost: true });
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();

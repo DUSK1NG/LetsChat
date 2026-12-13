@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { createCommand } from '../bridge/chatBridge';
 import type { ChatBridgeClient } from '../bridge/types';
 import { useBridgeState } from '../state/useBridgeState';
 import { WorkspacePage } from './WorkspacePage';
-import { SettingsPage } from './SettingsPage';
+// Settings (bot personas, backups, update panel, motion previews) is only opened now and then:
+// its code loads on first open instead of with the chat.
+const SettingsPage = lazy(() => import('./SettingsPage').then((module) => ({ default: module.SettingsPage })));
 import { LanModePage, LocalHostPage, ModeSelectionPage, OnlineAccountPage, RemoteConnectionPage, type ConnectionMode } from './ConnectPages';
 import { useFrameTelemetry } from '../performance/useFrameTelemetry';
-import { saveAppSettings, useAppearanceAttributes, useAppSettings, useResolvedEffects, useResolvedTheme } from '../state/appSettings';
+import {
+  REDUCED_TRANSPARENCY_QUERY, resolveGlass, saveAppSettings, useAppearanceAttributes, useAppSettings, useResolvedEffects, useResolvedTheme
+} from '../state/appSettings';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { setMotionScale } from '../lib/motion';
 import { useInputMotion } from '../lib/inputMotion';
 import { buildNotificationRequest, shouldEmitDesktopNotification } from '../lib/desktopNotifications';
 import { describeMessageScent, rememberLastMessage } from '../lib/lastMessageScent';
-import { runWaveTransition, trackWavePointer } from '../lib/waveTransition';
 import { sendDesktopNotification, subscribeDesktopNotificationClick } from './runtimeBridge';
 import { restoreUiSnapshot, takePendingNotificationClick, useSyncNotificationPrefs, useSyncUiSnapshot } from '../hooks/useUiSnapshot';
 import { TooltipProvider } from '../components/ui/tooltip';
@@ -74,6 +78,8 @@ export function App({ bridge }: AppProps) {
   const hostUnavailableReason = state.hostDefaults?.reason || state.hostDefaults?.unavailableReason || '此安装包不包含本地服务端';
 
   const effectiveEffects = useResolvedEffects(settings.motionPreference, state.performance?.effectsEnabled !== false);
+  const systemReducedTransparency = useMediaQuery(REDUCED_TRANSPARENCY_QUERY);
+  const glass = resolveGlass(settings.glass, state.performance?.effectsEnabled !== false, effectiveEffects, systemReducedTransparency);
   useInputMotion({
     animateText: effectiveEffects && settings.newText === 'fade',
     animateCaret: effectiveEffects && settings.caretMotion !== 'jump',
@@ -286,18 +292,12 @@ export function App({ bridge }: AppProps) {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.effects = effectiveEffects ? 'on' : 'off';
+    document.documentElement.dataset.glass = glass ? 'on' : 'off';
     setMotionScale(state.performance?.animationDurationScale);
-  }, [effectiveEffects, state.performance?.animationDurationScale]);
+  }, [effectiveEffects, glass, state.performance?.animationDurationScale]);
 
-  // 波扩散转场要点击瞬间的坐标，所以从挂载起就在捕获阶段记录指针位置。
-  useEffect(() => {
-    trackWavePointer();
-  }, []);
-
-  /** 所有用户发起的换屏都走这里：新画面从点击点扩散，减弱动态/关闭动效时退化为直接切换。 */
-  const navigate = useCallback((next: AppPage) => {
-    runWaveTransition(() => setPage(next), { enabled: effectiveEffects });
-  }, [effectiveEffects]);
+  /** 换屏直接切换，靠 .view-enter 轻入场。 */
+  const navigate = useCallback((next: AppPage) => { setPage(next); }, []);
 
   const enterOnline = useCallback(() => {
     setLastMode('online');
@@ -356,13 +356,15 @@ export function App({ bridge }: AppProps) {
       hostAvailable={hostAvailable} hostUnavailableReason={hostUnavailableReason} />;
   } else if (page === 'settings') {
     content = (
-      <SettingsPage
-        bridge={bridge}
-        state={state}
-        onBack={() => navigate('workspace')}
-        onShowReleaseNotes={() => setReleaseOpen(true)}
-        onManualUpdateFound={autoUpdate.openForManualUpdate}
-      />
+      <Suspense fallback={null}>
+        <SettingsPage
+          bridge={bridge}
+          state={state}
+          onBack={() => navigate('workspace')}
+          onShowReleaseNotes={() => setReleaseOpen(true)}
+          onManualUpdateFound={autoUpdate.openForManualUpdate}
+        />
+      </Suspense>
     );
   } else if (page === 'workspace' && (state.connection.phase === 'connected' || state.connection.phase === 'reconnecting')) {
     content = <WorkspacePage bridge={bridge} state={state} theme={theme} drafts={drafts} onDraftChange={changeDraft}

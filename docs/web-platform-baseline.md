@@ -10,7 +10,7 @@
 
 1. **平台层**：先把浏览器/壳能力用对（转场、CSS 原语、内存预算），否则动效只能靠 JS 逐帧硬算。
 2. **材质层**：玻璃的厚度、折射、镜面、边缘 —— 建立在 `backdrop-filter` + `@supports` 降级之上。
-3. **动效层**：波扩散、按压/长按物理层、可中断与速度连续。
+3. **动效层**：按压/长按物理层、可中断与速度连续。
 4. **验收层**：CDP 逐帧 + adb（安卓），指标先定量再谈观感。
 
 反例（本仓库真实发生过）：透镜滑行曾用 CSS 过渡 + JS 双写 `transform`，平台特性没吃透，弹簧永远被二次插值掉；改成「弹簧独占 `transform`、挤压走 CSS `scale`」后才对。
@@ -19,7 +19,7 @@
 
 | 能力 | 现状 | 证据 | 缺口 |
 | --- | --- | --- | --- |
-| View Transitions（页面级） | **已接** | `lib/waveTransition.ts`；`App.navigate()` 13 处换屏；窄屏 `switchPhoneView()`；`app.css` 的 `wave-reveal`/`wave-push-out` | 弹层（Dialog 挂在 `#root` 外）、共享元素（会话行 → 聊天头）未接 |
+| View Transitions（页面级） | 未接 | — | 弹层（Dialog 挂在 `#root` 外）、共享元素（会话行 → 聊天头）未接 |
 | 现代 CSS 原语 | **部分** | `app.css:166` `:has()`、`:411` `@container`、`:417` `@starting-style`、`:398` `allow-discrete`、`color-mix()` 10 处、`:181` `corner-shape: squircle` | `interpolate-size`（到 `auto` 的高度动画）、`field-sizing`（输入框自增高）、`animation-timeline`（滚动驱动）、`anchor positioning`（浮层贴边）、`@property`（可动画令牌）均未用 |
 | PWA（manifest / SW / 离线壳） | **零** | `frontend/index.html` 13 行无 manifest；全仓无 service worker 注册；桌面是 Tauri、安卓是原生 Java，**没有浏览器部署目标** | 需要先决定「要不要浏览器版」，否则做了没有落点 |
 | 内存与加载预算 | **已收敛一轮** | `framer-motion` 已从 `src` 清零（0 处引用），入场/退场改 CSS keyframes + `usePresence` 掌管卸载时机；`vite build` 主包 958.07 kB → **795.26 kB**（gzip 300.11 → **245.51 kB**），CSS 75.24 → 78.77 kB | `package.json` 仍声明 `framer-motion`（本机无 pnpm/corepack，删条目会与 `pnpm-lock.yaml` 失配），需在有 pnpm 的环境移除并重算 lockfile；仍无 route 级拆包 |
@@ -40,7 +40,7 @@
 | P0-3 | CSS 原语补齐：`interpolate-size` + `field-sizing` + `@property` | 平台 | composer 自增高不再靠 JS 量高；令牌可被 CSS 插值 |
 | P1 | 材质 v2：厚度梯度、镜面高光、边缘色散（仅浮层/胶囊） | 材质 | 深浅主题文字对比度不降；API 31+ 才开真模糊 |
 | P2 | 九项手势/物理收尾：触摸容差、滞回、指针取消、可中断、速度连续、滚动锚定、空间连续、变化盲视、执行鸿沟 | 动效 | 逐项单测 + CDP 采样 |
-| P3 | 安卓：Compose 渐进重构 + 列表复用第 0 步 + 波转场同参移植 | 跨端 | adb：≥55fps、30 分钟 PSS 增量 ≤40MB、冷启动 ≤1.5s |
+| P3 | 安卓：Compose 渐进重构 + 列表复用第 0 步 | 跨端 | adb：≥55fps、30 分钟 PSS 增量 ≤40MB、冷启动 ≤1.5s |
 
 ## 4. 未验证
 

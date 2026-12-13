@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AlertTriangle, ArrowLeftRight, CheckCircle2, Globe, Settings, Upload, Wifi } from 'lucide-react';
 
 import { createCommand } from '../bridge/chatBridge';
@@ -28,7 +28,6 @@ import { compactQuery, narrowQuery, useMediaQuery } from '../hooks/useMediaQuery
 import { cn } from '../lib/cn';
 import { presenceExitMs } from '../lib/motion';
 import { usePresence } from '../lib/presence';
-import { documentEffectsEnabled, runWaveTransition } from '../lib/waveTransition';
 
 type WorkspacePageProps = {
   bridge: ChatBridgeClient;
@@ -185,10 +184,8 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
   }, [key, onDraftChange]);
   useEffect(() => { setQuote(null); setHistoryQuery(''); setSearchOpen(false); setManageOpen(false); }, [key]);
 
-  // 窄屏 列表→聊天 是一次整屏切换，用同一套波扩散；关闭动效时自动退化为直接切换。
-  const switchPhoneView = (next: 'list' | 'chat') => {
-    runWaveTransition(() => setPhoneView(next), { enabled: documentEffectsEnabled() });
-  };
+  // 窄屏 列表↔聊天 是普通导航：聊天区自带 .view-enter 入场，整屏的波只留给换模式。
+  const switchPhoneView = (next: 'list' | 'chat') => { setPhoneView(next); };
   const selectFromList = () => { if (narrow) switchPhoneView('chat'); };
 
   const startDirect = (member: MemberSummary) => {
@@ -482,6 +479,27 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
 
   const showList = !narrow || phoneView === 'list';
   const showChat = !narrow || phoneView === 'chat';
+  const chatPaneShown = showChat && (!online || Boolean(active));
+
+  // The header (with its banners) and the composer float over the timeline as glass: messages
+  // scroll under them, so the timeline needs their heights as room at both ends.
+  const chromeTopRef = useRef<HTMLDivElement>(null);
+  const chromeBottomRef = useRef<HTMLDivElement>(null);
+  const [chromeInsets, setChromeInsets] = useState({ top: 0, bottom: 0 });
+  useLayoutEffect(() => {
+    const top = chromeTopRef.current;
+    const bottom = chromeBottomRef.current;
+    if (!chatPaneShown || !top || !bottom) return undefined;
+    const measure = () => setChromeInsets((previous) => {
+      const next = { top: top.offsetHeight, bottom: bottom.offsetHeight };
+      return previous.top === next.top && previous.bottom === next.bottom ? previous : next;
+    });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(top);
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, [chatPaneShown]);
 
   return (
     <main className="chat-workspace flex h-full w-full overflow-hidden text-ink">
@@ -508,6 +526,7 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
             onDragOver={onDragOver} onDragLeave={(event) => {
               if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
             }} onDrop={onDrop}>
+            <div ref={chromeTopRef} className="chat-chrome-top pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col [&>*]:pointer-events-auto">
             <ChatHeader state={state} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen((open) => !open)} canManage={canManageRoom}
               onManageRoom={openManage} onConnectionApprovals={() => setApprovalsOpen(true)} onRefresh={refresh}
               bridge={bridge} onShowJoinQr={() => setQrOpen(true)}
@@ -528,12 +547,15 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
                 加载更早的群消息
               </Button>
             )}
+            </div>
             <MessageList state={timelineState} bridge={bridge} onQuote={quoteMessage} canRecall={canRecall} entryUnread={entryUnread.current} sendAnchor={sendAnchor}
-              restoreAnchorId={restoreAnchorId} onScrollAnchorChange={onScrollAnchorChange}
+              restoreAnchorId={restoreAnchorId} onScrollAnchorChange={onScrollAnchorChange} chromeInsets={chromeInsets}
               onShowJoinQr={state.joinCode ? () => setQrOpen(true) : undefined} />
+            <div ref={chromeBottomRef} className="chat-chrome-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 [&_.chat-column]:pointer-events-auto">
             <Composer state={state} bridge={bridge} quote={quote} onClearQuote={() => setQuote(null)} draft={draft} onDraftChange={setDraft}
               onCommandResult={() => undefined} onQueueOffline={queueOffline} onOptimisticSend={recordOptimisticSend} onOptimisticSettle={settleOptimisticSend}
               focusAtEndToken={focusToken} uploadRequestToken={uploadToken} theme={theme} sendAnchor={sendAnchor} />
+            </div>
               {dropPresence.mounted && (
                 <div data-state={dropPresence.phase} aria-hidden={dropPresence.phase === 'closing' || undefined}
                   className="drop-overlay pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed border-accent bg-bg/90 text-accent-text">
@@ -604,7 +626,7 @@ function IdentityCard({ state, onSettings, onSwitchMode }: {
                 type="button"
                 aria-label={`当前模式：${modeLabel}，点击切换`}
                 data-testid="mode-pill"
-                className="press inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                className="press inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-small font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 {online ? <Globe size={11} aria-hidden="true" className="shrink-0 text-accent-text" /> : <Wifi size={11} aria-hidden="true" className="shrink-0 text-accent-text" />}
                 <span className="truncate">{modeLabel}</span>
@@ -614,7 +636,7 @@ function IdentityCard({ state, onSettings, onSwitchMode }: {
             items={modeItems}
           />
         ) : (
-          <span data-testid="mode-pill" className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
+          <span data-testid="mode-pill" className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-small font-medium text-ink-2">
             {online ? <Globe size={11} aria-hidden="true" className="shrink-0 text-accent-text" /> : <Wifi size={11} aria-hidden="true" className="shrink-0 text-accent-text" />}
             <span className="truncate">{modeLabel}</span>
           </span>

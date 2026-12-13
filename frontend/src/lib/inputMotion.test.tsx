@@ -199,6 +199,51 @@ describe('useInputMotion', () => {
     }
   });
 
+  it('lays the overlay over an input from its border, not from the clientLeft Chromium reports past the padding', () => {
+    document.documentElement.dataset.effects = 'on';
+    setupDomMocks(() => 12);
+    const { getByLabelText } = render(<Harness animateText={false} animateCaret={true} />);
+    const password = getByLabelText('password-input') as HTMLInputElement;
+    // What Chromium/WebView2 reports for a 380x40 input with a 1px border and 12px side padding.
+    Object.assign(password.style, { borderStyle: 'solid', borderWidth: '1px', paddingLeft: '12px', paddingRight: '12px' });
+    Object.defineProperties(password, {
+      clientWidth: { configurable: true, value: 354 },
+      clientHeight: { configurable: true, value: 38 },
+      clientLeft: { configurable: true, value: 13 },
+      clientTop: { configurable: true, value: 1 }
+    });
+    password.getBoundingClientRect = () => new DOMRect(410, 420, 380, 40);
+    password.focus();
+    fireEvent.focusIn(password);
+
+    const overlay = document.querySelector<HTMLElement>('.input-motion-overlay');
+    // The mirror inside repeats the 12px padding, so the overlay must start at the padding edge.
+    expect(overlay?.style.left).toBe('411px');
+    expect(overlay?.style.width).toBe('378px');
+    expect(overlay?.querySelector<HTMLElement>('.input-motion-caret')?.style.transform).toBe('translate(12px, 10px)');
+  });
+
+  it('measures an input across its full padding box, so centred text puts the caret where the text is', () => {
+    document.documentElement.dataset.effects = 'on';
+    setupDomMocks(() => 12);
+    const { getByLabelText } = render(<Harness animateText={false} animateCaret={true} />);
+    const code = getByLabelText('text-input') as HTMLInputElement;
+    Object.assign(code.style, { borderStyle: 'solid', borderWidth: '1px', paddingLeft: '8px', paddingRight: '8px', textAlign: 'center' });
+    Object.defineProperties(code, {
+      clientWidth: { configurable: true, value: 38 },
+      clientHeight: { configurable: true, value: 54 },
+      clientLeft: { configurable: true, value: 9 },
+      clientTop: { configurable: true, value: 1 }
+    });
+    code.getBoundingClientRect = () => new DOMRect(480, 400, 56, 56);
+    code.focus();
+    fireEvent.focusIn(code);
+
+    const probe = document.querySelector<HTMLElement>('.input-motion-probe');
+    expect(probe?.style.textAlign).toBe('center');
+    expect(probe?.style.width).toBe('54px');
+  });
+
   it('disables itself completely under forced-colors: active', () => {
     const originalMatchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({

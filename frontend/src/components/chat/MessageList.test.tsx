@@ -520,4 +520,15 @@ describe('MessageList', () => {
     fireEvent.scroll(timeline);
     await waitFor(() => expect(onAnchor).toHaveBeenLastCalledWith(null));
   });
+
+  it('lets messages run under the floating header and composer without hiding the ends', () => {
+    const { rerender, bridge } = renderScrolledUp([receivedMessage('history-1')]);
+    rerender(<MessageList bridge={bridge} state={withMessages([receivedMessage('history-1')])} chromeInsets={{ top: 64, bottom: 88 }} />);
+    const thread = screen.getByTestId('message-timeline').firstElementChild as HTMLElement;
+    // The first message can scroll clear of the header, the last one clear of the composer.
+    expect(thread.style.paddingTop).toBe('64px');
+    expect(thread.style.paddingBottom).toBe('100px');
+    // 回到底部 floats above the composer, not behind it.
+    expect(screen.getByRole('button', { name: '回到底部' }).style.bottom).toBe('104px');
+  });
 });

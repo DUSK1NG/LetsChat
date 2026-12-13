@@ -78,7 +78,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: '登录' })).toBeDisabled();
   });
 
-  it('keeps the draft when the settings page is opened and closed', () => {
+  it('keeps the draft when the settings page is opened and closed', async () => {
     render(<App bridge={createFakeBridge({
       ...disconnectedState,
       connection: { phase: 'connected', statusText: '已连接', retryable: false },
@@ -87,7 +87,7 @@ describe('App', () => {
 
     fireEvent.change(screen.getByLabelText('消息输入框'), { target: { value: 'half a thought' } });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '返回聊天' }));
+    fireEvent.click(await screen.findByRole('button', { name: '返回聊天' }));
 
     expect(screen.getByLabelText('消息输入框')).toHaveValue('half a thought');
   });
@@ -352,7 +352,7 @@ describe('App', () => {
     expect(screen.getByTestId('identity-card')).toHaveTextContent('Alice #A001');
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '设置' })).toBeInTheDocument();
   });
 
   it('offers a system/light/dark theme switch that drives data-theme', async () => {
@@ -367,7 +367,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument());
     expect(document.documentElement.dataset.theme).toBe('light');
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '外观' }));
+    fireEvent.click(await screen.findByRole('button', { name: '外观' }));
 
     const themes = screen.getByRole('radiogroup', { name: '外观主题' });
     expect(within(themes).getByRole('radio', { name: '跟随系统' })).toHaveAttribute('aria-checked', 'true');
@@ -388,7 +388,7 @@ describe('App', () => {
     render(<App bridge={bridge} />);
     await waitFor(() => expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '外观' }));
+    fireEvent.click(await screen.findByRole('button', { name: '外观' }));
     const sendTime = screen.getByRole('switch', { name: '显示发送时间' });
     expect(sendTime).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(sendTime);
@@ -407,7 +407,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
 
-    expect(screen.getByText('局域网')).toBeInTheDocument();
+    expect(await screen.findByText('局域网')).toBeInTheDocument();
     expect(screen.getByText('127.0.0.1:8888')).toBeInTheDocument();
   });
 
@@ -438,7 +438,7 @@ describe('App', () => {
     try {
       render(<App bridge={bridge} />);
       fireEvent.click(await screen.findByRole('button', { name: '设置' }));
-      fireEvent.click(screen.getByRole('button', { name: '机器人' }));
+      fireEvent.click(await screen.findByRole('button', { name: '机器人' }));
       await screen.findByText('账号设置已同步');
       expect(screen.getByLabelText('AstrBot 地址')).toHaveValue(settings.endpoint);
       expect(screen.getByLabelText('AstrBot OpenAPI Key')).toHaveValue('test-openapi-key');
@@ -500,7 +500,7 @@ describe('App', () => {
     });
     render(<App bridge={bridge} />);
     fireEvent.click(await screen.findByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '机器人' }));
+    fireEvent.click(await screen.findByRole('button', { name: '机器人' }));
     const form = within(await screen.findByRole('form', { name: '账号人格' }));
     expect(form.getByRole('button', { name: '从账号删除人格' })).toBeDisabled();
     fireEvent.keyDown(form.getByRole('button', { name: '读取列表' }), { key: 'ArrowDown' });
@@ -546,7 +546,7 @@ describe('App', () => {
     render(<App bridge={bridge} />);
     await waitFor(() => expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '外观' }));
+    fireEvent.click(await screen.findByRole('button', { name: '外观' }));
 
     expect(screen.getByText('Direct3D 11 / RHI')).toBeInTheDocument();
     expect(screen.getByText('60.0 FPS')).toBeInTheDocument();

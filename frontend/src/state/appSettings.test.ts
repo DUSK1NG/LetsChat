@@ -6,6 +6,7 @@ import {
   colorCards,
   getAppSettings,
   resolveEffectiveEffects,
+  resolveGlass,
   saveAppSettings,
   toggleConversationMuted,
   useAppearanceAttributes,
@@ -59,6 +60,22 @@ describe('update source setting', () => {
 
     localStorage.setItem('lan-chat.settings', JSON.stringify({ autoReceiveOwnDevices: 'yes' }));
     expect(getAppSettings().autoReceiveOwnDevices).toBe(false);
+  });
+
+  it('keeps the glass choice apart from motion: "on" outlasts Windows transparency off and reduced motion', () => {
+    expect(getAppSettings().glass).toBe('system');
+    saveAppSettings({ ...getAppSettings(), glass: 'on' });
+    expect(getAppSettings().glass).toBe('on');
+    localStorage.setItem('lan-chat.settings', JSON.stringify({ glass: 'sometimes' }));
+    expect(getAppSettings().glass).toBe('system');
+
+    // resolveGlass(preference, performanceEffectsEnabled, effectsOn, systemReducedTransparency)
+    expect(resolveGlass('system', true, true, false)).toBe(true);
+    expect(resolveGlass('system', true, true, true)).toBe(false);
+    expect(resolveGlass('system', true, false, false)).toBe(false);
+    expect(resolveGlass('on', true, false, true)).toBe(true);
+    // The performance profile (software rendering, weak GPU) still wins: blur is what it saves.
+    expect(resolveGlass('on', false, true, false)).toBe(false);
   });
 
   it('persists 3-way motionPreference and resolves effective effects against OS reduced motion', () => {

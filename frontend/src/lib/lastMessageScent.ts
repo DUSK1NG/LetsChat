@@ -2,10 +2,9 @@
  *
  * A row whose second line is "12 人" tells a returning user nothing about what is waiting
  * inside it; the last line of the conversation is the strongest cue for choosing where to go.
- * The bridge does not publish a last-message summary yet (`RoomSummary` and friends carry no
- * preview field), so this module remembers the last message of every conversation the app has
- * actually seen this session. When the bridge grows `lastMessagePreview`, feed it here instead
- * and the sidebar needs no change.
+ * The bridge publishes `lastMessagePreview` on each summary (client-core `State::snapshot`),
+ * which the row prefers; this module remembers the last message of every conversation the app
+ * has seen this session, for a bridge that does not send the field.
  */
 
 import type { MessageItem } from '../bridge/types';

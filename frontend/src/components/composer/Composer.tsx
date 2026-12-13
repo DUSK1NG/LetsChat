@@ -130,10 +130,12 @@ export function Composer({
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   }, [focusAtEndToken]);
 
-  // Auto-grow between one and six lines; beyond that the textarea scrolls internally.
+  // Auto-grow between one and six lines; beyond that the textarea scrolls internally. Where CSS
+  // `field-sizing: content` exists (app.css .composer-input) the field sizes itself; only older
+  // engines fall back to measuring scrollHeight on every change.
   const resizeInput = useCallback(() => {
     const textarea = textareaRef.current;
-    if (!textarea) return;
+    if (!textarea || CSS.supports('field-sizing', 'content')) return;
     textarea.style.height = 'auto';
     const contentHeight = textarea.scrollHeight;
     const maxHeight = lineHeightPx * maxLines + 16;
@@ -396,7 +398,6 @@ export function Composer({
     }
   }
 
-  const surfaceRef = useRef<HTMLDivElement>(null);
   const firstUploadToken = useRef(uploadRequestToken);
   useEffect(() => {
     if (uploadRequestToken !== firstUploadToken.current) chooseUpload();
@@ -413,7 +414,7 @@ export function Composer({
   }
 
   const visibleUploads = Object.entries(uploads).filter(([, upload]) => upload.phase !== 'completed' && upload.room === uploadConversation);
-  useGlassRefraction(surfaceRef, { radius: 22, depth: 14, strength: 10, frost: true });
+  const surfaceRef = useGlassRefraction({ radius: 22, depth: 14, strength: 10, frost: true });
 
   return (
     <div className="shrink-0 bg-transparent pb-4 pt-2">
@@ -478,8 +479,8 @@ export function Composer({
               onCompositionStart={() => { composingRef.current = true; }}
               onCompositionEnd={(event) => { composingRef.current = false; onDraftChange(event.currentTarget.value); }}
               placeholder={active ? (active.kind === 'room' ? `发送到 #${active.title}` : `发消息给 ${active.title}`) : '输入消息…'}
-              style={{ lineHeight: lineHeightPx + 'px' }}
-              className="min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-message text-ink outline-none placeholder:text-placeholder focus-visible:outline-none" />
+              style={{ lineHeight: lineHeightPx + 'px', maxHeight: lineHeightPx * maxLines + 16 }}
+              className="composer-input min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-message text-ink outline-none placeholder:text-placeholder focus-visible:outline-none" />
             <span className="relative">
               <span data-emoji-trigger="">
                 <IconButton ref={emojiButtonRef} label="表情" tooltip="表情" aria-expanded={emojiOpen} onClick={() => setEmojiOpen((open) => !open)}>

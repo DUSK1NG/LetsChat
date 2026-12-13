@@ -594,3 +594,25 @@ describe('Composer', () => {
     expect(bridge.commands[0]).toMatchObject({ type: 'image.chooseUpload', payload: { targetUserCode: 'B002' } });
   });
 });
+
+describe('Composer auto-grow', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'scrollHeight');
+  });
+
+  it('measures the draft in script only where CSS field-sizing is missing', () => {
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', { configurable: true, get: () => 72 });
+    const props = { bridge: new ControllableBridge(), onDraftChange: vi.fn(), onCommandResult: vi.fn() };
+
+    vi.stubGlobal('CSS', { supports: () => false });
+    const { unmount } = render(<MessageComposer state={connectedRoomState} draft={'a\nb\nc'} {...props} />);
+    expect(document.querySelector('textarea')!.style.height).toBe('72px');
+    unmount();
+
+    // field-sizing: content grows the field itself; no per-keystroke layout read.
+    vi.stubGlobal('CSS', { supports: (property: string, value: string) => property === 'field-sizing' && value === 'content' });
+    render(<MessageComposer state={connectedRoomState} draft={'a\nb\nc'} {...props} />);
+    expect(document.querySelector('textarea')!.style.height).toBe('');
+  });
+});

@@ -1,8 +1,7 @@
 import { render } from '@testing-library/react';
-import { useRef } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildRimMap, canRefract, encodeBmp, useGlassRefraction } from './glassRefraction';
+import { buildRimMap, canRefract, encodeBmp, glassDisabled, useGlassRefraction } from './glassRefraction';
 
 const at = (map: Uint8Array, width: number, x: number, y: number) => {
   const o = (y * width + x) * 3;
@@ -47,17 +46,23 @@ describe('encodeBmp', () => {
 });
 
 describe('canRefract', () => {
-  it('only refracts on Chromium with effects and transparency allowed', () => {
-    expect(canRefract({ effectsOff: false, reducedTransparency: false, chromium: true })).toBe(true);
-    expect(canRefract({ effectsOff: true, reducedTransparency: false, chromium: true })).toBe(false);
-    expect(canRefract({ effectsOff: false, reducedTransparency: true, chromium: true })).toBe(false);
-    expect(canRefract({ effectsOff: false, reducedTransparency: false, chromium: false })).toBe(false);
+  it('only refracts on Chromium while glass is on', () => {
+    expect(canRefract({ glassOff: false, chromium: true })).toBe(true);
+    expect(canRefract({ glassOff: true, chromium: true })).toBe(false);
+    expect(canRefract({ glassOff: false, chromium: false })).toBe(false);
+  });
+
+  it('follows <html data-glass> once the app has resolved it, whatever the OS transparency setting', () => {
+    document.documentElement.dataset.glass = 'on';
+    expect(glassDisabled()).toBe(false);
+    document.documentElement.dataset.glass = 'off';
+    expect(glassDisabled()).toBe(true);
+    delete document.documentElement.dataset.glass;
   });
 });
 
 function Probe() {
-  const ref = useRef<HTMLDivElement>(null);
-  useGlassRefraction(ref, { radius: 20, depth: 10, strength: 14 });
+  const ref = useGlassRefraction({ radius: 20, depth: 10, strength: 14 });
   return <div ref={ref} data-testid="glass" />;
 }
 

@@ -15,6 +15,47 @@ use crate::{Edition, discovery::Discovered, session::Session, transfers::is_bot_
 
 pub const FILE_HELPER_TITLE: &str = "我的设备 · 文件传输助手";
 
+/// Messages asked for per conversation by `State::preview_requests`; opening it asks for more.
+const PREVIEW_PAGE: i64 = 20;
+
+/// Longest sidebar preview, in characters (the row cuts it again to its width).
+const PREVIEW_CHARS: usize = 96;
+
+/// A conversation's last message as one line for the sidebar (`lastMessagePreview`): `我：…`
+/// for your own, the sender's name first where [with_sender] (rooms, groups), `[文件] name` or
+/// `[图片]` for attachments. System notices (a recall, a join) and ephemeral rows are passed over.
+pub fn last_message_preview(rows: &[Row], with_sender: bool) -> Option<String> {
+    let row = rows.iter().rev().find(|row| !row.system_message && !row.ephemeral)?;
+    let file = row
+        .attachment
+        .as_ref()
+        .and_then(|attachment| attachment.get("fileName"))
+        .and_then(Value::as_str);
+    let body = if let Some(name) = file {
+        format!("[文件] {name}")
+    } else if row.image_size.is_some() {
+        "[图片]".to_string()
+    } else {
+        row.content.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let line = if row.self_message {
+        format!("我：{body}")
+    } else if with_sender && !row.display_name.is_empty() {
+        format!("{}：{body}", row.display_name)
+    } else {
+        body
+    };
+    if line.chars().count() <= PREVIEW_CHARS {
+        return Some(line);
+    }
+    let mut cut: String = line.chars().take(PREVIEW_CHARS - 1).collect();
+    cut.push('…');
+    Some(cut)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ConnectionForm {
@@ -212,6 +253,8 @@ pub struct State {
     pub friends: Vec<OnlineProfile>,
     pub group_before: HashMap<String, String>,
     pub histories: HashMap<String, Vec<Row>>,
+    /// Conversations whose history was already asked for the sidebar preview (`preview_requests`).
+    pub preview_asked: HashSet<String>,
     pub unread: HashMap<String, usize>,
     pub approvals: HashMap<String, Message>,
     /// 房主最近一次收到的 `join_code_state` 和收到的时刻；非房主永远为空。
@@ -265,6 +308,7 @@ impl State {
             friends: Vec::new(),
             group_before: HashMap::new(),
             histories: HashMap::new(),
+            preview_asked: HashSet::new(),
             unread: HashMap::new(),
             approvals: HashMap::new(),
             join: None,
@@ -308,6 +352,29 @@ impl State {
         let request = conversation.history("");
         self.active = Some(conversation);
         request
+    }
+
+    /// History requests that give the sidebar a last message for conversations not opened yet:
+    /// one short page for each direct message (the file helper included) and group with no
+    /// history, each asked once. They are the same read-only requests opening the conversation
+    /// makes. Rooms are left out: on a LAN host, asking for a room's history also joins it.
+    pub fn preview_requests(&mut self) -> Vec<Message> {
+        let mut wanted: Vec<Conversation> = self.direct.values().cloned().collect();
+        if !self.identity.user_code.is_empty() {
+            wanted.push(Conversation::dm(&self.identity.user_code, FILE_HELPER_TITLE));
+        }
+        wanted.extend(self.groups.values().map(|group| Conversation::group(&group.id, &group.name)));
+        wanted
+            .into_iter()
+            .filter(|conversation| {
+                let key = conversation.key();
+                !self.histories.contains_key(&key) && self.preview_asked.insert(key)
+            })
+            .map(|conversation| Message {
+                limit: PREVIEW_PAGE,
+                ..conversation.history("")
+            })
+            .collect()
     }
 
     /// 合并一页频道目录。用**响应回显的** `rooms_offset` 判断：0 表示这是第一页
@@ -385,12 +452,19 @@ impl State {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.has(lan_chat_protocol::RECOVERY_BACKUP));
-        let rooms = self.rooms.iter().map(|room| json!({
+        // The sidebar's second line; absent until the conversation's history is here.
+        let with_preview = |mut entry: Value, key: &str, with_sender: bool| {
+            if let Some(line) = self.histories.get(key).and_then(|rows| last_message_preview(rows, with_sender)) {
+                entry["lastMessagePreview"] = json!(line);
+            }
+            entry
+        };
+        let rooms = self.rooms.iter().map(|room| with_preview(json!({
             "roomName":room.name, "memberCount":self.members.iter().filter(|member| member.room == room.name).count(),
             "unreadCount":self.unread.get(&format!("room:{}",room.name)).copied().unwrap_or(0),
             "ownerCode":room.owner_code,"private":room.private,"canManage":room.can_manage,"passwordRequired":room.password_required,
             "mls": e2ee_group_text
-        })).collect::<Vec<_>>();
+        }), &format!("room:{}", room.name), true)).collect::<Vec<_>>();
         let bot_platform = connected
             && self
                 .session
@@ -400,13 +474,13 @@ impl State {
         let own_code = self.identity.user_code.as_str();
         if connected && !own_code.is_empty() {
             let self_key = format!("dm:{}", own_code.to_ascii_lowercase());
-            direct.push(json!({
+            direct.push(with_preview(json!({
                 "displayName": FILE_HELPER_TITLE,
                 "userCode": own_code,
                 "unreadCount": self.unread.get(&self_key).copied().unwrap_or(0),
                 "selfDevice": true,
                 "mls": e2ee_dm_text,
-            }));
+            }), &self_key, false));
         }
         for item in self.direct.values() {
             if !own_code.is_empty() && item.user_code.eq_ignore_ascii_case(own_code) {
@@ -432,17 +506,17 @@ impl State {
                     entry["botType"] = json!(item.bot_type);
                 }
             }
-            direct.push(entry);
+            direct.push(with_preview(entry, &item.key(), false));
         }
         let members = self.members.iter().map(|member| json!({
             "displayName":member.username,"userCode":member.user_code,"online":true,"admin":member.is_admin
         })).collect::<Vec<_>>();
-        let groups: Vec<_> = self.groups.values().map(|group| json!({
+        let groups: Vec<_> = self.groups.values().map(|group| with_preview(json!({
             "id":group.id,"name":group.name,"role":group.role,"memberCount":group.member_count,
             "announcement":group.announcement,"ownerUserCode":group.owner_user_code,"invitedByUserCode":group.invited_by_user_code,
             "unreadCount":self.unread.get(&format!("group:{}", group.id)).copied().unwrap_or(0),
             "mls": e2ee_group_text
-        })).collect();
+        }), &format!("group:{}", group.id), true)).collect();
         let profile = |member: &OnlineProfile| {
             let mut value = json!({
                 "displayName":member.display_name,"userCode":member.user_code,"role":member.role,"friendship":member.friendship,
@@ -841,6 +915,85 @@ mod tests {
 
     fn names(state: &State) -> Vec<&str> {
         state.rooms.iter().map(|room| room.name.as_str()).collect()
+    }
+
+    fn said(name: &str, content: &str, own: bool) -> Row {
+        Row {
+            display_name: name.into(),
+            content: content.into(),
+            self_message: own,
+            ..Row::default()
+        }
+    }
+
+    #[test]
+    fn sidebar_preview_is_the_last_real_message_on_one_short_line() {
+        assert_eq!(last_message_preview(&[], true), None);
+        let mut rows = vec![said("Bob", "明天\n  见", false)];
+        assert_eq!(last_message_preview(&rows, false).as_deref(), Some("明天 见"));
+        assert_eq!(last_message_preview(&rows, true).as_deref(), Some("Bob：明天 见"));
+        rows.push(said("Alice", "好", true));
+        assert_eq!(last_message_preview(&rows, true).as_deref(), Some("我：好"));
+        // A recall notice (a system row) is passed over.
+        rows.push(Row {
+            system_message: true,
+            content: "Alice 撤回了一条消息".into(),
+            ..Row::default()
+        });
+        assert_eq!(last_message_preview(&rows, true).as_deref(), Some("我：好"));
+        rows.push(Row {
+            display_name: "Bob".into(),
+            attachment: Some(json!({"fileName": "报告.pdf"})),
+            ..Row::default()
+        });
+        assert_eq!(last_message_preview(&rows, false).as_deref(), Some("[文件] 报告.pdf"));
+        rows.push(Row {
+            display_name: "Bob".into(),
+            image_size: Some(2048),
+            ..Row::default()
+        });
+        assert_eq!(last_message_preview(&rows, true).as_deref(), Some("Bob：[图片]"));
+
+        let line = last_message_preview(&[said("Bob", &"字".repeat(200), false)], false).unwrap();
+        assert_eq!(line.chars().count(), PREVIEW_CHARS);
+        assert!(line.ends_with('…'));
+    }
+
+    #[test]
+    fn snapshot_carries_previews_and_each_missing_history_is_asked_once() {
+        let mut state = State::new(Edition::Online, ConnectionForm::default());
+        state.phase = "connected";
+        state.identity.user_code = "A001".into();
+        let bob = Conversation::dm("B002", "Bob");
+        state.direct.insert(bob.id.clone(), bob.clone());
+        state.groups.insert(
+            "g1".into(),
+            OnlineGroup {
+                id: "g1".into(),
+                name: "项目".into(),
+                ..OnlineGroup::default()
+            },
+        );
+
+        let asked = state.preview_requests();
+        assert_eq!(asked.len(), 3, "Bob, the file helper and the group");
+        assert!(asked.iter().all(|request| request.limit == PREVIEW_PAGE));
+        assert!(asked.iter().any(|request| request.kind == "history_request"
+            && request.private
+            && request.target_user_code == "B002"));
+        assert!(asked.iter().any(|request| request.kind == "history_request" && request.target_user_code == "A001"));
+        assert!(asked.iter().any(|request| request.kind == "group_history" && request.group_id == "g1"));
+        assert!(state.preview_requests().is_empty(), "each is asked once");
+
+        state.histories.insert(bob.key(), vec![said("Bob", "明天见", false)]);
+        state.histories.insert("group:g1".into(), vec![said("Carol", "开会", false)]);
+        let snapshot = state.snapshot(Edition::Online, false);
+        let direct = snapshot["directMessages"].as_array().unwrap();
+        let entry = direct.iter().find(|entry| entry["userCode"] == "B002").unwrap();
+        assert_eq!(entry["lastMessagePreview"], "明天见");
+        let helper = direct.iter().find(|entry| entry["selfDevice"] == true).unwrap();
+        assert!(helper.get("lastMessagePreview").is_none(), "no history, no preview");
+        assert_eq!(snapshot["groups"][0]["lastMessagePreview"], "Carol：开会");
     }
 
     #[test]

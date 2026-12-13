@@ -9,14 +9,6 @@ import { useLongPress } from './hooks/useLongPress';
 import { presenceExitMs } from './lib/motion';
 import { usePresence } from './lib/presence';
 import { createSpring, springPresets, type SpringHandle } from './lib/spring';
-import {
-  canWaveTransition,
-  centerOrigin,
-  lastPointerOrigin,
-  runWaveTransition,
-  trackWavePointer,
-  waveRadiusFrom,
-} from './lib/waveTransition';
 
 type Theme = 'light' | 'dark';
 type EffectsMode = 'auto' | 'on' | 'off';
@@ -33,55 +25,7 @@ function Section({ id, title, lead, children }: { id: string; title: string; lea
   );
 }
 
-/* ---------- 1. 波扩散转场 ---------- */
-
-type WaveScreen = 'home' | 'lan' | 'settings';
-
-const WAVE_SCREENS: Record<WaveScreen, { title: string; body: string }> = {
-  home: { title: '选择模式', body: '局域网聊天 / 在线聊天。切屏用 View Transitions，以点击点为圆心展开。' },
-  lan: { title: '加入局域网聊天室', body: '波从你按下的那个位置长出来，不是从屏幕中心。' },
-  settings: { title: '设置', body: '再切回去看反向：新屏从原点展开，旧屏轻微退后并模糊。' },
-};
-
-function WaveDemo() {
-  const [screen, setScreen] = useState<WaveScreen>('home');
-  const [reading, setReading] = useState<string>('尚未切换');
-  const supported = canWaveTransition();
-
-  useEffect(() => { trackWavePointer(); }, []);
-
-  const go = (next: WaveScreen) => {
-    const origin = lastPointerOrigin() ?? centerOrigin();
-    const radius = waveRadiusFrom(origin, window.innerWidth, window.innerHeight);
-    setReading(`原点 (${Math.round(origin.x)}, ${Math.round(origin.y)}) · 半径 ${radius}px · ${screen} → ${next}`);
-    runWaveTransition(() => setScreen(next));
-  };
-
-  return (
-    <Section id="wave" title="1 · 波扩散转场（View Transitions API）"
-      lead="点按钮时先记指针坐标，再用 startViewTransition 包住换屏；不支持的浏览器、减弱动效、关闭动效三路都直接换屏。">
-      <div className="flex flex-wrap gap-2">
-        {(['home', 'lan', 'settings'] as WaveScreen[]).map((name) => (
-          <button key={name} type="button" data-testid={`wave-${name}`}
-            className="press cursor-pointer rounded-full border border-divider bg-well px-4 py-2 text-small text-ink hover:bg-hover disabled:opacity-50"
-            aria-pressed={screen === name} onClick={() => go(name)}>
-            {WAVE_SCREENS[name].title}
-          </button>
-        ))}
-      </div>
-      <div key={screen} className="view-enter rounded-[12px] border border-divider bg-sidebar p-4" data-testid="wave-screen">
-        <p className="text-body font-medium text-ink">{WAVE_SCREENS[screen].title}</p>
-        <p className="pt-1 text-small text-ink-2">{WAVE_SCREENS[screen].body}</p>
-      </div>
-      <dl className="grid gap-1 text-small text-ink-2">
-        <div className="flex gap-2"><dt className="text-ink-3">API</dt><dd className="num">{supported ? 'startViewTransition 可用' : '不可用 → 直接换屏'}</dd></div>
-        <div className="flex gap-2"><dt className="text-ink-3">上次</dt><dd className="num" data-testid="wave-reading">{reading}</dd></div>
-      </dl>
-    </Section>
-  );
-}
-
-/* ---------- 2. 弹簧滑轨（可中断 / 速度连续 / 拖拽接管） ---------- */
+/* ---------- 1. 弹簧滑轨（可中断 / 速度连续 / 拖拽接管） ---------- */
 
 const TABS = ['概览', '动态', '设置', '关于'];
 
@@ -201,7 +145,7 @@ function SpringLensDemo() {
   };
 
   return (
-    <Section id="lens" title="2 · 弹簧滑轨：可中断、速度连续、可被手指接管"
+    <Section id="lens" title="1 · 弹簧滑轨：可中断、速度连续、可被手指接管"
       lead="自研弹簧独占 transform（squeeze 走 CSS scale）。滑行途中再点一次目标，速度带过去；按住拖动立即接管，松手带着当前速度落位。">
       <div
         ref={trackRef}
@@ -249,7 +193,7 @@ function SpringLensDemo() {
   );
 }
 
-/* ---------- 3. 浮层编舞（CSS 承载，usePresence 只管何时卸载） ---------- */
+/* ---------- 2. 浮层编舞（CSS 承载，usePresence 只管何时卸载） ---------- */
 
 function ChoreographyDemo() {
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -268,7 +212,7 @@ function ChoreographyDemo() {
   const send = usePresence(typed.length > 0, presenceExitMs(0.13));
 
   return (
-    <Section id="surfaces" title="3 · 浮层编舞：入场/退场全由 data-state 驱动"
+    <Section id="surfaces" title="2 · 浮层编舞：入场/退场全由 data-state 驱动"
       lead="没有动画库。元素的 open/closing 状态对应 app.css 里的 keyframes，usePresence 只负责退场动画播完再从 DOM 拿掉。">
       <div className="flex flex-wrap gap-2">
         <button type="button" data-testid="open-dialog" className="press cursor-pointer rounded-full bg-accent-strong px-4 py-2 text-small font-medium text-on-accent" onClick={() => setDialogOpen(true)}>默认 Dialog</button>
@@ -352,7 +296,7 @@ function ChoreographyDemo() {
   );
 }
 
-/* ---------- 4. 手感：按压物理 + 触屏长按 ---------- */
+/* ---------- 3. 手感：按压物理 + 触屏长按 ---------- */
 
 function TouchDemo() {
   const [revealed, setRevealed] = useState(false);
@@ -373,7 +317,7 @@ function TouchDemo() {
   };
 
   return (
-    <Section id="touch" title="4 · 手感：按压缩放进 CSS，长按只在触屏成立"
+    <Section id="touch" title="3 · 手感：按压缩放进 CSS，长按只在触屏成立"
       lead="按压由 --press-scale 直接写 scale 属性（不抢 transform）；长按 380ms 展开操作条，鼠标不参与——鼠标已经有悬停。">
       <div className="flex flex-wrap items-center gap-3">
         <button
@@ -413,7 +357,7 @@ function TouchDemo() {
   );
 }
 
-/* ---------- 5. 已实测的数字（不是承诺，是验收记录） ---------- */
+/* ---------- 4. 已实测的数字（不是承诺，是验收记录） ---------- */
 
 const MEASURED: Array<[string, string]> = [
   ['信息面板入场', 'translate 20px → 0，opacity 0 → 1，260ms（34ms 时仍 20px/0.00，137ms 时 1.85px/0.91）'],
@@ -429,7 +373,6 @@ const MEASURED: Array<[string, string]> = [
 ];
 
 const CONTROLS: Array<{ label: string; hint: string }> = [
-  { label: '波扩散', hint: 'View Transitions' },
   { label: '弹簧滑轨', hint: '可中断 / 速度连续' },
   { label: '浮层编舞', hint: 'data-state + keyframes' },
   { label: '手感', hint: '按压 / 长按' },
@@ -463,7 +406,7 @@ function Lab() {
         <header className="flex flex-col gap-4 rounded-[16px] border border-divider bg-card p-5 shadow-card">
           <div className="flex flex-col gap-1">
             <h1 className="text-title font-semibold">LetsChat · 动效试验台</h1>
-            <p className="text-small text-ink-2">这里跑的是仓库里的真实实现（<code className="rounded bg-code px-1">lib/waveTransition</code>、<code className="rounded bg-code px-1">lib/spring</code>、<code className="rounded bg-code px-1">lib/presence</code>、<code className="rounded bg-code px-1">components/ui/dialog</code>），不是另写一份复刻。</p>
+            <p className="text-small text-ink-2">这里跑的是仓库里的真实实现（<code className="rounded bg-code px-1">lib/spring</code>、<code className="rounded bg-code px-1">lib/presence</code>、<code className="rounded bg-code px-1">components/ui/dialog</code>），不是另写一份复刻。</p>
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex items-center gap-2" role="group" aria-label="主题">
@@ -486,7 +429,7 @@ function Lab() {
           </div>
           <nav className="flex flex-wrap gap-2 border-t border-divider pt-3">
             {CONTROLS.map((item, index) => (
-              <a key={item.label} href={`#${['wave', 'lens', 'surfaces', 'touch'][index]}`}
+              <a key={item.label} href={`#${['lens', 'surfaces', 'touch'][index]}`}
                 className="press rounded-full border border-divider bg-well px-3 py-1.5 text-small text-ink-2 hover:bg-hover hover:text-ink">
                 {item.label} <span className="text-ink-3">· {item.hint}</span>
               </a>
@@ -494,12 +437,11 @@ function Lab() {
           </nav>
         </header>
 
-        <WaveDemo />
         <SpringLensDemo />
         <ChoreographyDemo />
         <TouchDemo />
 
-        <Section id="numbers" title="5 · 已实测的数字" lead="来自无界面 Chrome 的 computed style 采样与 vite build 产物，逐条写进了 docs/interaction-craft.md §13.16。">
+        <Section id="numbers" title="4 · 已实测的数字" lead="来自无界面 Chrome 的 computed style 采样与 vite build 产物，逐条写进了 docs/interaction-craft.md §13.15。">
           <dl className="grid gap-1.5">
             {MEASURED.map(([name, value]) => (
               <div key={name} className="flex flex-col gap-0.5 border-b border-divider pb-1.5 last:border-0">

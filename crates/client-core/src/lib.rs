@@ -1463,9 +1463,15 @@ impl Client {
                     reference.bio.clone_from(&user.bio);
                     state.direct.insert(reference.id.clone(), reference);
                 }
+                for request in state.preview_requests() {
+                    network.send(request)?;
+                }
             }
             "group_list" => {
                 state.replace_groups(std::mem::take(&mut message.groups));
+                for request in state.preview_requests() {
+                    network.send(request)?;
+                }
                 if let Some(active) = state
                     .active
                     .as_ref()

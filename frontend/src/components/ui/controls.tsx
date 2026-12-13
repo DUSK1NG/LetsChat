@@ -28,8 +28,7 @@ export function SegmentedRadio<T extends string>({ value, onValueChange, options
     if (next) onValueChange(next as T);
   }, [onValueChange]);
   useHorizontalGlassLens(rootRef, value, '[role="radio"]', selectByEl);
-  const thumbRef = useRef<HTMLSpanElement>(null);
-  useGlassRefraction(thumbRef, { radius: 12, depth: 7, strength: 5 });
+  const thumbRef = useGlassRefraction({ radius: 12, depth: 7, strength: 5 });
 
   return (
     <RadioGroupPrimitive.Root ref={rootRef} value={value} onValueChange={(next) => onValueChange(next as T)} aria-label={label}
@@ -50,6 +49,7 @@ export type SelectOption = { value: string; label: string };
 
 /** shadcn/ui Select (role="combobox"). */
 export function Select({ value, onValueChange, options, label }: { value: string; onValueChange: (value: string) => void; options: SelectOption[]; label: string }) {
+  const listGlass = useGlassRefraction({ radius: 16, depth: 10, strength: 7, frost: true });
   return (
     <SelectPrimitive.Root value={value} onValueChange={onValueChange}>
       <SelectPrimitive.Trigger aria-label={label}
@@ -58,7 +58,7 @@ export function Select({ value, onValueChange, options, label }: { value: string
         <SelectPrimitive.Icon><ChevronDown size={16} className="text-ink-2" aria-hidden="true" /></SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
-        <SelectPrimitive.Content position="popper" sideOffset={4} className="menu-surface lg-elevated z-50 min-w-[var(--radix-select-trigger-width)] overflow-hidden p-1">
+        <SelectPrimitive.Content ref={listGlass} position="popper" sideOffset={4} className="menu-surface lg-elevated z-50 min-w-[var(--radix-select-trigger-width)] overflow-hidden p-1">
           <SelectPrimitive.Viewport>
             {options.map((option) => (
               <SelectPrimitive.Item key={option.value} value={option.value}

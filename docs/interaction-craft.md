@@ -45,7 +45,7 @@
 | 可中断动画 interruptible | 滚动类动画必须能被 wheel/touchstart/pointerdown/PageUp/ArrowUp/Home/Space 打断；打断即停，不留惯性尾巴 | `MessageList.tsx:49-73` | 已实现 |
 | 速度连续性 velocity continuity | 重定向时携带当前速度，禁止归零重启（framer `animate` 默认会归零，这是自研 `createSpring` 存在的唯一理由） | `lib/spring.ts:142-148` `retarget()` | 部分（库就绪，尚无消费者） |
 | 对象恒常性 object constancy | 列表项以 `messageId` 为 key；删除时把行克隆到退出层再 `animationend` 清理，禁止原地复用导致"变脸" | `MessageBubble.tsx:522-534`；`MessageList.tsx:459-519` | 已实现 |
-| 空间连续性 spatial continuity | 条目增删用 translate 补偿（`--cirrus-row-offset`），阶梯 0.06/0.055s；发送气泡从 `--send-x/--send-y` 原点起飞；**整屏换屏**用 View Transition 波扩散：新画面以点击点为圆心 `clip-path: circle()` 展开到覆盖最远角（`--wave-x/y/r`），旧画面 `scale(.985)` 内收并失焦，快照内部不再重放入场动画（`html[data-wave='on'] .view-enter{animation:none}`） | `MessageList.tsx:427-539`；`styles/app.css:466-471`；`lib/waveTransition.ts`；`app/App.tsx` 的 `navigate()`；`app/WorkspacePage.tsx` 的 `switchPhoneView()`；`styles/app.css` 的 `@keyframes wave-reveal / wave-push-out` | 已实现 |
+| 空间连续性 spatial continuity | 条目增删用 translate 补偿（`--cirrus-row-offset`），阶梯 0.06/0.055s；发送气泡从 `--send-x/--send-y` 原点起飞 | `MessageList.tsx:427-539`；`styles/app.css:466-471` | 已实现 |
 | 乐观更新 optimistic update | 先入 outbox 并渲染，服务端回推同 id 即剪除；失败回退且保留重试入口 | `app/WorkspacePage.tsx:352-369,417-439` | 已实现 |
 | 渐进式渲染 progressive rendering | 虚拟列表 overscan 10；离屏行 `content-visibility:auto` + `contain-intrinsic-size`；重面板（emoji、搜索）首次打开才动态 import | `MessageList.tsx:193-202`；`styles/app.css:466`；`ui/EmojiPopover.tsx:41` | 已实现 |
 
@@ -159,23 +159,21 @@
 11. 恢复位置：把会话滚到中部再切走切回，首帧可见的第一条消息 = 离开时视口顶部那条（`scrollIntoView` 记录的 `data-testid`）；滚到底部再切走，切回仍在底部；有未读分隔线时以分隔线为准（`MessageList.test.tsx` 3 例）。
 12. 摘要气味：同一会话收到新消息后，侧栏该行第二行 = 最后一条消息（自己发的带"我："，群聊带发送者名，文件/图片分别显示 `[文件]`/`[图片]`），换行被压平且上限 96 字；成员数不丢，退到行的 `title`（`ConversationSidebar.test.tsx` 1 例 + `lastMessageScent.test.ts` 11 例）。
 13. 命中区：色卡视觉直径 20px，指针目标 32px（`::before inset:-6px`），点距离圆点边缘 5px 处仍能选中——低于 WCAG 2.2 的 24px 不再成立。
-15. 波扩散转场：点「局域网聊天」后 70ms 处 `::view-transition-new(root)` 的 `clip-path` 半径已长到 236.7px（原点=指针 640,450），`wave-reveal`/`wave-push-out` 各 460ms 在跑，`html[data-wave='on']` 让 `.view-enter` 的 `animationName` 为 `none`（不重放）；`--wave-r` = 到最远角的距离（1280×900 从 (300,220) 起算 = 1193px）；`prefers-reduced-motion: reduce` 下不创建快照（无 `data-wave`、`animationName=none`）但换屏照常完成；无 `document.startViewTransition` 时同步切换。单测 `waveTransition.test.ts` 6 例。
 14. 动效连续性：透镜在位移途中被再次指派新目标时不回到静止速度（`planLensMotion` 判定 `retarget`），`html[data-effects=off]` 或 `prefers-reduced-motion: reduce` 时一步到位（`glassLens.test.ts` 4 例）。CDP 实测（390×844，外观主题三选一，3px↔127px）：单击 3 → 130.33（snappy 档 ζ≈0.73 的回弹）→ 127，约 24 帧各有独立位移；位移中途改目标时上一帧 +18.86px、下一帧 −1.32px 直接反向，无零速停顿；按住拖动 +6px 时位移恰为 +6px，松手由弹簧接手；抓住滑行中的透镜 64.01 → 64.01，无回跳。
-16. 浮层编舞（CSS 承载，`data-state` 驱动）：`framer-motion` 已从 `src` 清零，13 个文件的入场/退场改由 `app.css` 的 keyframes + `usePresence`（唯一卸载定时器）承担。CDP 实测（1280×900，`prefers-reduced-motion: no-preference`）：
+15. 浮层编舞（CSS 承载，`data-state` 驱动）：`framer-motion` 已从 `src` 清零，13 个文件的入场/退场改由 `app.css` 的 keyframes + `usePresence`（唯一卸载定时器）承担。CDP 实测（1280×900，`prefers-reduced-motion: no-preference`）：
     - 会话信息面板：`info-panel` 从 `translate: 20px 0` / `opacity 0` 到 `0px` / `1`，34ms 时 20px/0.00、137ms 时 1.85px/0.91、302ms 归零，`animation: info-slide-in 0.26s`；关闭后 `data-state=closing` 走 `info-slide-out 0.12s`，330ms 内节点移除。
     - Dialog：`dialog-surface` 的 `data-motion-preset=default` → `dialog-rise 0.26s`，`scale` 0.97 → 0.9847/0.9956 → 1、`opacity` 0→1；遮罩 `surface-fade-in 0.15s`；Esc 关闭后 `data-state=closing` + `dialog-sink 0.12s` 且 `inert=true`（关闭中不可点、不可聚焦），移除后 DOM 无残留。
     - 表情弹层：`emoji-pop 0.26s`（`scale` 0.978→1，`inert=false`），Esc 后 `emoji-unpop 0.12s` 且 `inert=true`，350ms 内移除。
     - 发送键：`.composer-send` 由 `scale .85` 起跳，`send-pop 200ms var(--ease-spring)`，105ms 处过冲到 1.0126 再回落 —— 证明接管的是真弹簧曲线而非线性补间。
     - 引用条：`quote-rise 0.26s`，`opacity` 0→0.27→0.66→0.91→1。
     - `prefers-reduced-motion: reduce`：`dialog-surface` 与 `.dialog-overlay` 的 `animationName` 均为 `none`、无 `scale/translate` 过渡、`opacity` 直接 1，关闭 120ms 内移除 —— 功能不靠动画成立。
-17. 动效试验台（可手动验证）：`frontend/motion-lab.html` + `frontend/src/motionLab.tsx`，只 `import` 仓库里的真实实现（`lib/waveTransition`、`lib/spring`、`lib/presence`、`hooks/useLongPress`、`components/ui/dialog`），不复制代码，也不进生产构建（`vite build` 只走 `index.html`）。CDP 实测：
-    - 波扩散（360×780 触屏，点「设置」）：70ms 时 `::view-transition-new(root)` 的 `clip-path: circle(230.713px at 120px 300px)`、`--wave-x=120px`、`html[data-wave=on]`；760ms 后 `data-wave` 清空、屏已切到「设置」。
+16. 动效试验台（可手动验证）：`frontend/motion-lab.html` + `frontend/src/motionLab.tsx`，只 `import` 仓库里的真实实现（`lib/spring`、`lib/presence`、`hooks/useLongPress`、`components/ui/dialog`），不复制代码，也不进生产构建（`vite build` 只走 `index.html`）。CDP 实测：
     - 透镜（1280×900）：4px 起滑向 602px，采样 117.56 / 298.89 / 504.96 / 576.65 / 608.82 / 617.97（过冲 +15.97 再回落 602）；滑到 547.19px（v 2209px/s）时点「再追一格」到 901px，随后 8 帧位移 +106.25 / +57.48 / +51.95 / +43.33 / +34.85 / +26.25 / +18.41 全部同向、速度 2209→3515→3348→2931→2411→1874→1379→957 px/s，无零速停顿；读数目标箭头同步变成 901.0px。
     - Dialog：45ms 时 `dialog-rise 0.26s`、`scale=0.978148`、遮罩 `surface-fade-in`；点遮罩关闭 → `data-state=closing`、`dialog-sink 0.12s`、`inert=true`，420ms 后 DOM 无残留。
     - 面板退出 `info-slide-out 0.12s`（400ms 内移除）；表情 `emoji-pop` → `emoji-unpop` 且 closing 时 `inert=true`；发送键 `send-pop 0.2s`。
     - 触屏（360×780、深色、`touch`）：按住气泡 250ms 不展开、约 380ms 展开、点外部收起、滑动 40px 取消；`--press-scale=.97`；Dialog rect 16–344 全在视口内。
     - 无裁切：1280×900 与 360×780（深、浅各一次）`scrollWidth == clientWidth`，`section/header/footer` 与所有 `[data-testid]` 的 rect 均未越界。
-    - `prefers-reduced-motion: reduce`：`data-wave` 不出现、`::view-transition-new(root)` 的 `animationName=none` 但换屏完成；Dialog `data-motion-preset=instant` + `animationName=none`；透镜一步到位（16ms 后已在 901px）；`--press-scale=1`。
+    - `prefers-reduced-motion: reduce`：Dialog `data-motion-preset=instant` + `animationName=none`；透镜一步到位（16ms 后已在 901px）；`--press-scale=1`。
 
 ## 14. 有意不做的事（以及为什么）
 
@@ -207,10 +205,9 @@
 | 8 | **规范漂移** | 已完成（本轮） | `docs/ui-design-spec.md` §1.1 令牌表与 §1.3 对比度表按 `tokens.css` 重写（14 行实测值）。仍未做：`eslintRules.test.ts` 只查 import 与颜色字面量，字号/间距/圆角/焦点环/对比度零测试 |
 | 9 | **对比阶梯** | 未做 | 补第 4 档文本色（浅色 5.36:1 之后直接掉到 3.47:1），并把 10.5/11/11.5px 字号下限提到 12px |
 | 10 | **目标尺寸** | 已完成（本轮） | 色卡视觉 20px + 命中区 32px（`.swatch-btn::before{inset:-6px}`）、间距 `gap-3`；验收 §13.13 |
-| 11 | **波扩散转场（View Transitions）** | 已完成（本轮） | `lib/waveTransition.ts`（指针原点捕获、四角半径、`flushSync` 包更新、`data-wave` 生命周期、减弱动态/关闭动效/无 API 三路退化）+ `tokens.css` 的 `--dur-wave` + `app.css` 的 `wave-reveal`/`wave-push-out`；接入 `App.navigate()` 与 `WorkspacePage.switchPhoneView()`；验收 §13.15 |
-| 12 | **玻璃材质 v2** | 未做 | 要 liquidglass 式的真折射：厚度梯度、镜面高光随指针移动、边缘色散；只在浮层/胶囊/容器上，正文永不玻璃化。验收：深浅主题文字对比度不降，API 31+ 才开真模糊，28–30 走磨砂+描边 |
-| 13 | **按压/长按统一物理层** | 部分 | 已有 CSS `--press-scale`、`useLongPress`（时间源统一 `performance.now()`）、`pointerIntent` 滞回；缺：按压回弹统一到自研 `createSpring`，以及 `pointercancel` 后必须立即复位（与九项里的「指针取消」合并验收） |
-| 14 | **安卓端 Compose 渐进重构** | 未开始 | 顺序：`ComponentActivity` → 补 `kotlin.srcDir` → `org.jetbrains.kotlin.plugin.compose`（对齐内置 2.2.10）→ 重算 `gradle.lockfile` 与 `verification-metadata.xml` → **列表复用第 0 步** → 波转场/按压层同参移植 → 28–30 磨砂降级。老 Java 屏保留可回退 |
-| 15 | **变化盲视 / 执行鸿沟** | 未做 | 变化盲视：非焦点会话的新消息只用侧栏摘要+未读点，不抢焦点、不弹窗；执行鸿沟：快捷键要能被发现（与 #5 命令面板合并做，先做可见入口再做面板） |
-| 16 | **动画运行时收敛（framer → CSS）** | 已完成（本轮） | 13 个文件去 framer（`grep framer-motion frontend/src` = 0），入场/退场 = `app.css` 的 `Surface choreography` 段 + `lib/presence.ts` 的 `usePresence` + `lib/motion.ts` 的 `presenceExitMs()`（与 `--dur-*` 同源）；主包 958.07 → 795.26 kB（gzip 300.11 → 245.51 kB）；验收 §13.16。**仍缺**：`package.json` 依赖条目未删（本机无 pnpm/corepack，删了会与 `pnpm-lock.yaml` 失配），需在有 pnpm 的机器 `pnpm remove framer-motion` 并重算 lockfile |
-| 17 | **动效试验台（demo）** | 已完成（本轮） | `frontend/motion-lab.html` + `src/motionLab.tsx`（5 段：波扩散 / 弹簧滑轨 / 浮层编舞 / 手感 / 实测数字表，顶部有主题与动效开关）。打开方式：`cd frontend && node .\node_modules\vite\bin\vite.js --host 127.0.0.1` → `http://127.0.0.1:5273/motion-lab.html`；手机同一局域网用 `--host 0.0.0.0` 换 IP 访问。验收 §13.17 |
+| 11 | **玻璃材质 v2** | 未做 | 要 liquidglass 式的真折射：厚度梯度、镜面高光随指针移动、边缘色散；只在浮层/胶囊/容器上，正文永不玻璃化。验收：深浅主题文字对比度不降，API 31+ 才开真模糊，28–30 走磨砂+描边 |
+| 12 | **按压/长按统一物理层** | 部分 | 已有 CSS `--press-scale`、`useLongPress`（时间源统一 `performance.now()`）、`pointerIntent` 滞回；缺：按压回弹统一到自研 `createSpring`，以及 `pointercancel` 后必须立即复位（与九项里的「指针取消」合并验收） |
+| 13 | **安卓端 Compose 渐进重构** | 未开始 | 顺序：`ComponentActivity` → 补 `kotlin.srcDir` → `org.jetbrains.kotlin.plugin.compose`（对齐内置 2.2.10）→ 重算 `gradle.lockfile` 与 `verification-metadata.xml` → **列表复用第 0 步** → 按压层同参移植 → 28–30 磨砂降级。老 Java 屏保留可回退 |
+| 14 | **变化盲视 / 执行鸿沟** | 未做 | 变化盲视：非焦点会话的新消息只用侧栏摘要+未读点，不抢焦点、不弹窗；执行鸿沟：快捷键要能被发现（与 #5 命令面板合并做，先做可见入口再做面板） |
+| 15 | **动画运行时收敛（framer → CSS）** | 已完成（本轮） | 13 个文件去 framer（`grep framer-motion frontend/src` = 0），入场/退场 = `app.css` 的 `Surface choreography` 段 + `lib/presence.ts` 的 `usePresence` + `lib/motion.ts` 的 `presenceExitMs()`（与 `--dur-*` 同源）；主包 958.07 → 795.26 kB（gzip 300.11 → 245.51 kB）；验收 §13.15。**仍缺**：`package.json` 依赖条目未删（本机无 pnpm/corepack，删了会与 `pnpm-lock.yaml` 失配），需在有 pnpm 的机器 `pnpm remove framer-motion` 并重算 lockfile |
+| 16 | **动效试验台（demo）** | 已完成（本轮） | `frontend/motion-lab.html` + `src/motionLab.tsx`（4 段：弹簧滑轨 / 浮层编舞 / 手感 / 实测数字表，顶部有主题与动效开关）。打开方式：`cd frontend && node .\node_modules\vite\bin\vite.js --host 127.0.0.1` → `http://127.0.0.1:5273/motion-lab.html`；手机同一局域网用 `--host 0.0.0.0` 换 IP 访问。验收 §13.16 |

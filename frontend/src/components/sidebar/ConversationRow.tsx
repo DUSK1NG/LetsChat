@@ -31,7 +31,13 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
   // Information scent (spec §信息架构): the last line of the conversation says more about
   // "is this worth opening" than a member count does, so it takes the second line when known
   // and the old line survives as the tooltip.
-  const scent = useMessageScent(entry.key);
+  // The bridge publishes it from the conversation's history (fetched on connect too); the
+  // session memory covers a bridge that does not send it.
+  const published = entry.kind === 'room' ? entry.room.lastMessagePreview
+    : entry.kind === 'group' ? entry.group.lastMessagePreview
+    : entry.direct.lastMessagePreview;
+  const remembered = useMessageScent(entry.key);
+  const scent = published || remembered;
   const button = (
     <button type="button" aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => onSelect(entry)}
       className={cn('press group flex h-full w-full min-w-0 cursor-pointer items-center gap-2.5 overflow-hidden rounded-[14px] px-2.5 text-left',
@@ -65,7 +71,7 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
       </span>
       {entry.unread > 0 && (
         <span className={cn(
-          'num inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-medium leading-none',
+          'num inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-small font-medium leading-none',
           muted ? 'bg-muted-badge text-ink-2' : 'bg-accent-strong text-on-accent'
         )}>
           {formatUnread(entry.unread)}

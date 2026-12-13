@@ -4,15 +4,15 @@
  * little further inside, so content sliding under the edge visibly curves, while the middle stays
  * flat. Chromium (WebView2) renders an SVG filter inside `backdrop-filter`; the filter reads a
  * per-element displacement map that this file draws as a BMP (no canvas, so it is pure and
- * testable). Everywhere else, and with effects off or reduced transparency, the surface keeps its
- * plain CSS blur: the element only gets `data-refract` when the filter is really in use.
+ * testable). Everywhere else, and with glass off (glassDisabled), the surface keeps its
+ * plain CSS blur or turns solid: the element only gets `data-refract` when the filter is really in use.
  *
  * Nothing animates here: the filter is rebuilt on resize only, so a glass surface at rest costs
  * nothing per frame beyond the backdrop pass it already had.
  */
-import { useLayoutEffect, type RefObject } from 'react';
+import { useCallback, useEffect, useState, type RefCallback } from 'react';
 
-import { useEffectsDisabled } from './motion';
+import { effectsDisabled } from './motion';
 
 export type RimSpec = { width: number; height: number; radius: number; depth: number };
 
@@ -91,17 +91,39 @@ export function encodeBmp(width: number, height: number, rgb: Uint8Array): strin
   return `data:image/bmp;base64,${btoa(binary)}`;
 }
 
-export function canRefract(env: { effectsOff: boolean; reducedTransparency: boolean; chromium: boolean }): boolean {
-  return !env.effectsOff && !env.reducedTransparency && env.chromium;
+export function canRefract(env: { glassOff: boolean; chromium: boolean }): boolean {
+  return !env.glassOff && env.chromium;
+}
+
+/**
+ * Glass gate: `App` resolves the glass setting (state/appSettings `resolveGlass`) into
+ * `<html data-glass="on"|"off">`, which wins; before that (standalone tests, the first frame)
+ * glass is off when effects are or Windows has transparency effects off.
+ */
+export function glassDisabled(): boolean {
+  const mode = document.documentElement.dataset.glass;
+  if (mode === 'off') return true;
+  // High contrast drops the glass in CSS whatever the setting; the refraction has to go with it.
+  if (window.matchMedia('(prefers-contrast: more)').matches) return true;
+  if (mode === 'on') return false;
+  return effectsDisabled() || window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
+}
+
+/** Re-renders when the glass gate flips. */
+export function useGlassDisabled(): boolean {
+  const [off, setOff] = useState(glassDisabled);
+  useEffect(() => {
+    setOff(glassDisabled());
+    const observer = new MutationObserver(() => setOff(glassDisabled()));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-glass', 'data-effects'] });
+    return () => observer.disconnect();
+  }, []);
+  return off;
 }
 
 function isChromium(): boolean {
   const data = (navigator as Navigator & { userAgentData?: { brands: { brand: string }[] } }).userAgentData;
   return data !== undefined && data.brands.some((entry) => entry.brand === 'Chromium');
-}
-
-function reducedTransparency(): boolean {
-  return window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -140,17 +162,18 @@ export type RefractionOptions = {
 };
 
 /**
- * Gives the element `--lg-refract: url(#…)` and `data-refract` while refraction can render; the
- * CSS that consumes them lives next to `.surface-glass` / `.glass-lens-thumb` in app.css.
+ * A ref for a glass element: while it is mounted and refraction can render, the element gets
+ * `--lg-refract: url(#…)` and `data-refract`; the CSS that consumes them lives next to
+ * `.surface-glass` / `.glass-lens-thumb` in app.css. A callback ref (with React 19's ref cleanup)
+ * so portaled surfaces that mount on open (menus, dialogs) are picked up too.
  */
-export function useGlassRefraction(ref: RefObject<HTMLElement | null>, options: RefractionOptions) {
-  const effectsOff = useEffectsDisabled();
+export function useGlassRefraction(options: RefractionOptions): RefCallback<HTMLElement> {
+  const glassOff = useGlassDisabled();
   const { radius, depth, strength, frost = false } = options;
 
-  useLayoutEffect(() => {
-    const el = ref.current;
+  return useCallback((el: HTMLElement | null) => {
     if (!el) return undefined;
-    if (!canRefract({ effectsOff, reducedTransparency: reducedTransparency(), chromium: isChromium() })) return undefined;
+    if (!canRefract({ glassOff, chromium: isChromium() })) return undefined;
 
     const id = `lg-refract-${(nextId += 1)}`;
     const filter = svg('filter', { id, 'color-interpolation-filters': 'sRGB', primitiveUnits: 'userSpaceOnUse' });
@@ -184,7 +207,8 @@ export function useGlassRefraction(ref: RefObject<HTMLElement | null>, options: 
       map.setAttribute('href', encodeBmp(width, height, buildRimMap({ width, height, radius, depth })));
     };
     // `--lg-blur` is a registered <length>, so the computed value is already in px.
-    const frostBlur = () => { blur?.setAttribute('stdDeviation', String(parseFloat(getComputedStyle(el).getPropertyValue('--lg-blur')) / 2)); };
+    // CSS blur(r) is a Gaussian with standard deviation r, so the value carries over as is.
+    const frostBlur = () => { blur?.setAttribute('stdDeviation', String(parseFloat(getComputedStyle(el).getPropertyValue('--lg-blur')))); };
 
     draw();
     frostBlur();
@@ -204,5 +228,5 @@ export function useGlassRefraction(ref: RefObject<HTMLElement | null>, options: 
       el.style.removeProperty('--lg-refract');
       delete el.dataset.refract;
     };
-  }, [ref, effectsOff, radius, depth, strength, frost]);
+  }, [glassOff, radius, depth, strength, frost]);
 }

@@ -264,7 +264,7 @@ export const MessageBubble = memo(function MessageBubble({
                   {message.imageSize && <OnlineImage message={message} bridge={bridge} />}
                   {message.reasoningContent && (
                     <details data-testid={`message-reasoning-${message.messageId}`}
-                      className="mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
+                      className="message-reasoning mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
                       <summary className="cursor-pointer select-none font-medium text-ink-2">思考过程</summary>
                       <p className="mt-1 whitespace-pre-wrap break-words">{message.reasoningContent}</p>
                     </details>
