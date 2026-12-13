@@ -6,6 +6,7 @@ import type { BridgeState, ChatBridgeClient, CommandResult, MemberSummary } from
 import { useAttachmentUploads } from '../../state/useAttachmentUploads';
 import { getAppSettings } from '../../state/appSettings';
 import { cn } from '../../lib/cn';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { dissolveAndClearInput, syncInputMotionValue } from '../../lib/inputMotion';
 import { presenceExitMs } from '../../lib/motion';
 import { usePresence } from '../../lib/presence';
@@ -395,6 +396,7 @@ export function Composer({
     }
   }
 
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const firstUploadToken = useRef(uploadRequestToken);
   useEffect(() => {
     if (uploadRequestToken !== firstUploadToken.current) chooseUpload();
@@ -411,6 +413,7 @@ export function Composer({
   }
 
   const visibleUploads = Object.entries(uploads).filter(([, upload]) => upload.phase !== 'completed' && upload.room === uploadConversation);
+  useGlassRefraction(surfaceRef, { radius: 22, depth: 14, strength: 10, frost: true });
 
   return (
     <div className="shrink-0 bg-transparent pb-4 pt-2">
@@ -421,7 +424,7 @@ export function Composer({
             <UploadCard key={commandId} commandId={commandId} upload={upload} onRemove={() => dismissUpload(commandId)} onRetry={() => retryUpload(commandId)} />
           ))}
         </div>
-        <div className="composer-surface surface-glass relative rounded-card shadow-float transition-colors duration-[var(--dur-hover)]">
+        <div ref={surfaceRef} className="composer-surface surface-glass relative rounded-card shadow-float transition-colors duration-[var(--dur-hover)]">
           {mentionOpen && (
             <div role="listbox" aria-label="提及成员"
               className="surface-glass absolute bottom-full left-2 right-2 z-30 mb-2 flex max-h-52 flex-col gap-0.5 overflow-y-auto rounded-[10px] border border-divider bg-elevated p-1 shadow-dialog">

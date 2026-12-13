@@ -6,6 +6,7 @@ import { Avatar } from '../ui/avatar';
 import { IconButton } from '../ui/icon-button';
 import { DropdownMenu, type MenuItem } from '../ui/menu';
 import { cn } from '../../lib/cn';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { JoinCodeCapsule } from './JoinCodeCapsule';
 
 type ChatHeaderProps = {
@@ -64,6 +65,8 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
   const searchRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const wasSearchOpen = useRef(searchOpen);
+  const headerRef = useRef<HTMLElement>(null);
+  useGlassRefraction(headerRef, { radius: 20, depth: 14, strength: 10, frost: true });
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
@@ -83,7 +86,7 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
   ];
 
   return (
-    <header className="chat-header surface-glass mx-3 mt-2.5 flex h-[54px] shrink-0 items-center gap-2 rounded-[20px] px-3">
+    <header ref={headerRef} className="chat-header surface-glass mx-3 mt-2.5 flex h-[54px] shrink-0 items-center gap-2 rounded-[20px] px-3">
       {onBack && <IconButton label="返回会话列表" onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></IconButton>}
       {conversation && (
         <button type="button" aria-label="会话信息" aria-expanded={infoOpen} onClick={onToggleInfo}

@@ -21,6 +21,7 @@ import { SegmentedRadio, Select, Switch } from '../components/ui/controls';
 import { useVerticalGlassLens } from '../components/ui/glassLens';
 import { IconButton } from '../components/ui/icon-button';
 import { cn } from '../lib/cn';
+import { useGlassRefraction } from '../lib/glassRefraction';
 import { DesktopUpdatePanel } from './DesktopUpdatePanel';
 import type { DesktopUpdate } from './runtimeBridge';
 import { BotPersonaSection } from './BotPersonaSection';
@@ -87,6 +88,8 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
     if (next) setCategory(next);
   }, []);
   useVerticalGlassLens(navListRef, category, 'button[data-cat]', selectCategoryFromEl);
+  const navThumbRef = useRef<HTMLSpanElement>(null);
+  useGlassRefraction(navThumbRef, { radius: 14, depth: 8, strength: 6 });
 
   const visibleCategories = categories.filter((item) => item.id !== 'bot' || state.edition === 'online');
   const current = visibleCategories.find((item) => item.id === category) ?? visibleCategories[0];
@@ -99,7 +102,7 @@ export function SettingsPage({ bridge, state, onBack, onShowReleaseNotes, onManu
           <h1 className="truncate text-title font-semibold max-[699px]:visually-hidden">设置</h1>
         </header>
         <ul ref={navListRef} className="relative flex flex-col gap-1 px-2 py-1 select-none">
-          <span className="glass-lens-thumb-v" aria-hidden="true" />
+          <span ref={navThumbRef} className="glass-lens-thumb-v" aria-hidden="true" />
           {visibleCategories.map((item) => (
             <li key={item.id}>
               <button

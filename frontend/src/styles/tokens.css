@@ -1,6 +1,13 @@
 /* LetsChat 设计令牌 — 唯一颜色/尺寸来源。组件只引用这些变量（通过 Tailwind 主题或 var()），禁止硬编码颜色。
    浅色为锚点（Light-First），深色采用烟熏黑曜石通透玻璃（不发白、不发灰）。
    6 套中性命名色卡：terracotta（暖陶）/ cobalt（海蓝）/ parchment（羊皮纸）/ forest（森林）/ dusk（暮色）/ rose（蔷薇）。 */
+/* 注册为 <length>：getComputedStyle 直接给出 px，折射滤镜的中部磨砂据此与 CSS blur 同值。 */
+@property --lg-blur {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 13.12px;
+}
+
 :root {
   color-scheme: light;
 

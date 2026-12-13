@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react';
 import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
 import { useHorizontalGlassLens } from '../ui/glassLens';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 
 import type { ConversationFilter } from './conversations';
 
@@ -18,12 +19,14 @@ export function FilterTabs({ value, onValueChange, counts }: { value: Conversati
     if (next) onValueChange(next as ConversationFilter);
   }, [onValueChange]);
   useHorizontalGlassLens(listRef, value, '[role="tab"]', selectByEl);
+  const thumbRef = useRef<HTMLSpanElement>(null);
+  useGlassRefraction(thumbRef, { radius: 12, depth: 7, strength: 5 });
 
   return (
     <Tabs value={value} onValueChange={(next) => onValueChange(next as ConversationFilter)}>
       <div className="mx-3 mb-2">
         <TabsList ref={listRef} aria-label="会话筛选" className="seg-pill seg-pill-grid grid-cols-3">
-          <span className="glass-lens-thumb" aria-hidden="true" />
+          <span ref={thumbRef} className="glass-lens-thumb" aria-hidden="true" />
           {tabs.map((tab) => {
             const count = counts?.[tab.value];
             return (

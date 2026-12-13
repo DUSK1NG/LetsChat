@@ -206,6 +206,13 @@
     var(--lg-shadow);
 }
 
+/* Rim refraction (lib/glassRefraction.ts): the SVG filter carries the blur itself so the rim
+   stays sharp while the middle is frosted; `data-refract` is only set where it renders. */
+.surface-glass[data-refract],
+.lg-elevated[data-refract] {
+  backdrop-filter: var(--lg-refract) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+}
+
 /* ==========================================================================
    Crystal-Clear Sliding Glass Lenses (Zero blur over text + 40ms follow-through)
    ========================================================================== */
@@ -263,6 +270,10 @@
   will-change: transform, height;
 }
 .dragging-v .glass-lens-thumb-v { scale: 0.98 1.03; }
+.glass-lens-thumb[data-refract],
+.glass-lens-thumb-v[data-refract] {
+  backdrop-filter: var(--lg-refract) var(--lens-filter);
+}
 
 .seg-pill-item {
   position: relative;

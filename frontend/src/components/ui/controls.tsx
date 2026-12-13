@@ -5,6 +5,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 
 import { cn } from '../../lib/cn';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { useHorizontalGlassLens } from './glassLens';
 
 /** shadcn/ui Switch. Renders role="switch" with aria-checked. */
@@ -27,11 +28,13 @@ export function SegmentedRadio<T extends string>({ value, onValueChange, options
     if (next) onValueChange(next as T);
   }, [onValueChange]);
   useHorizontalGlassLens(rootRef, value, '[role="radio"]', selectByEl);
+  const thumbRef = useRef<HTMLSpanElement>(null);
+  useGlassRefraction(thumbRef, { radius: 12, depth: 7, strength: 5 });
 
   return (
     <RadioGroupPrimitive.Root ref={rootRef} value={value} onValueChange={(next) => onValueChange(next as T)} aria-label={label}
       className="seg-pill gap-0.5">
-      <span className="glass-lens-thumb" aria-hidden="true" />
+      <span ref={thumbRef} className="glass-lens-thumb" aria-hidden="true" />
       {options.map((option) => (
         <RadioGroupPrimitive.Item key={option.value} value={option.value} data-radio-value={option.value} aria-label={option.label}
           className="seg-pill-item press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[12px] px-3 text-small text-ink-3 hover:text-ink-2 data-[state=checked]:text-ink">
