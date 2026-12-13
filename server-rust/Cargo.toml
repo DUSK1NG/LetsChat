@@ -19,7 +19,7 @@ if-addrs = "=0.15.0"
 lan-chat-protocol.workspace = true
 mls-rs = { version = "=0.58.0", features = ["external_client"] }
 mls-rs-crypto-rustcrypto = "=0.24.0"
-rcgen = "=0.13.2"
+rcgen = "=0.14.11"
 ring = "0.17"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustls-pemfile = "2"

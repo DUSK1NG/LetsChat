@@ -12,6 +12,6 @@ tokio = { workspace = true, features = ["net", "time"] }
 tokio-native-tls = "0.3"
 
 [dev-dependencies]
-rcgen = "=0.13.2"
+rcgen = "=0.14.11"
 tokio = { workspace = true, features = ["macros", "rt"] }
 tokio-rustls.workspace = true
