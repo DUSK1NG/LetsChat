@@ -33,6 +33,7 @@
 
 ## 发布
 
+- [版本说明 v2.0.5](release-notes/v2.0.5.md)
 - [版本说明 v2.0.4](release-notes/v2.0.4.md)
 - [版本说明 v2.0.3](release-notes/v2.0.3.md)
 - [版本说明 v2.0.2](release-notes/v2.0.2.md)
