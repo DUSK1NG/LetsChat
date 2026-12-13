@@ -14,6 +14,9 @@
 - [工程方法论](project/steering/engineering-methodology.md)
 - [设计语言](project/steering/design-language.md)
 - [界面规格](ui-design-spec.md)
+- [输入光标平滑跟随实现指南](smooth-caret.md)：可直接交给 agent 的平滑光标/滑动 caret 实现规范、参数基线、反模式与验收清单。
+- [交互与体验工艺规范](interaction-craft.md)：设计语言的手感与认知层补充——55 个交互术语逐条落到规则数值、代码落点与实现状态，含可程序化验收清单与有意不做的理由。
+ - [体验升级总规划（状态台账）](experience-roadmap.md)：把交互工艺、现代 Web 平台、材质转场与安卓 Compose 重构的规划合并成一张状态表——分「已完成 / 完成但未完全实现 / 未开始 / 有意不做 / 未验证」，含已锁定决策、里程碑依赖、验收命令与优先级结论。
 
 ## Bot 集成与开放平台
 

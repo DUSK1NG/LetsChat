@@ -1,9 +1,30 @@
+import { createElement } from 'react';
+import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { getAppSettings, resolveEffectiveEffects, saveAppSettings, toggleConversationMuted } from './appSettings';
+import {
+  colorCards,
+  getAppSettings,
+  resolveEffectiveEffects,
+  saveAppSettings,
+  toggleConversationMuted,
+  useAppearanceAttributes,
+  type AppSettings
+} from './appSettings';
+
+function AttributesHarness({ settings }: { settings: AppSettings }) {
+  useAppearanceAttributes(settings);
+  return null;
+}
 
 describe('update source setting', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    document.documentElement.removeAttribute('data-card');
+    document.documentElement.removeAttribute('data-caret-motion');
+    document.documentElement.style.removeProperty('--lg-frost');
+    document.documentElement.style.removeProperty('--caret-glide-ms');
+  });
   afterEach(() => localStorage.clear());
 
   it('defaults to the official GitHub source', () => {
@@ -44,8 +65,10 @@ describe('update source setting', () => {
     expect(getAppSettings().motionPreference).toBe('system');
     saveAppSettings({ ...getAppSettings(), motionPreference: 'on' });
     expect(getAppSettings().motionPreference).toBe('on');
+    expect(getAppSettings().motionMode).toBe('full');
     saveAppSettings({ ...getAppSettings(), motionPreference: 'off' });
     expect(getAppSettings().motionPreference).toBe('off');
+    expect(getAppSettings().motionMode).toBe('reduced');
 
     localStorage.setItem('lan-chat.settings', JSON.stringify({ motionPreference: 'invalid' }));
     expect(getAppSettings().motionPreference).toBe('system');
@@ -55,5 +78,107 @@ describe('update source setting', () => {
     expect(resolveEffectiveEffects('on', true, true)).toBe(true);
     expect(resolveEffectiveEffects('on', false, true)).toBe(false);
     expect(resolveEffectiveEffects('off', true, false)).toBe(false);
+  });
+
+  it('persists 6 neutral color cards, frost 0-100 clamping, motion options, and notification preferences', () => {
+    expect(colorCards).toEqual(['terracotta', 'cobalt', 'parchment', 'forest', 'dusk', 'rose']);
+    const initial = getAppSettings();
+    expect(initial).toMatchObject({
+      card: 'terracotta',
+      frost: 38,
+      motionMode: 'system',
+      caretMotion: 'glide-crisp',
+      chatSendEnabled: true,
+      bubbleMotion: 'flight',
+      newText: 'fade',
+      clearDissolve: true,
+      statusMotion: 'sweep',
+      notifEnabled: true,
+      notifDm: true,
+      notifGroup: true,
+      notifPreview: true
+    });
+
+    saveAppSettings({
+      ...initial,
+      card: 'cobalt',
+      frost: 75,
+      motionMode: 'reduced',
+      caretMotion: 'glide-smooth',
+      chatSendEnabled: false,
+      bubbleMotion: 'grow',
+      clearDissolve: false,
+      statusMotion: 'wash',
+      notifEnabled: true,
+      notifDm: false,
+      notifGroup: true,
+      notifPreview: false
+    });
+
+    expect(getAppSettings()).toMatchObject({
+      card: 'cobalt',
+      accent: 'blue',
+      frost: 75,
+      motionMode: 'reduced',
+      motionPreference: 'off',
+      caretMotion: 'glide-smooth',
+      chatSendEnabled: false,
+      bubbleMotion: 'grow',
+      clearDissolve: false,
+      statusMotion: 'wash',
+      notifEnabled: true,
+      notifDm: false,
+      notifGroup: true,
+      notifPreview: false
+    });
+
+    // Legacy migrations & sanitization clamping
+    localStorage.setItem('lan-chat.settings', JSON.stringify({
+      accent: 'violet',
+      frost: 180,
+      caretMotion: false,
+      bubbleMotion: 'fly',
+      statusMotion: 'invalid',
+      notifDm: 'nope'
+    }));
+    expect(getAppSettings()).toMatchObject({
+      card: 'dusk',
+      accent: 'violet',
+      frost: 100,
+      caretMotion: 'jump',
+      bubbleMotion: 'flight',
+      statusMotion: 'sweep',
+      notifDm: true
+    });
+
+    localStorage.setItem('lan-chat.settings', JSON.stringify({
+      frost: -12,
+      caretMotion: true,
+      bubbleMotion: 'morph'
+    }));
+    expect(getAppSettings()).toMatchObject({
+      frost: 0,
+      caretMotion: 'glide-crisp',
+      bubbleMotion: 'grow'
+    });
+  });
+
+  it('mirrors card, frost CSS variable, and caret glide duration onto documentElement', () => {
+    const custom: AppSettings = {
+      ...getAppSettings(),
+      card: 'forest',
+      frost: 64,
+      caretMotion: 'glide-smooth',
+      chatSendEnabled: false,
+      statusMotion: 'wash'
+    };
+    const { unmount } = render(createElement(AttributesHarness, { settings: custom }));
+    expect(document.documentElement.dataset.card).toBe('forest');
+    expect(document.documentElement.dataset.caretMotion).toBe('glide-smooth');
+    expect(document.documentElement.dataset.chatSend).toBe('off');
+    expect(document.documentElement.dataset.statusMotion).toBe('wash');
+    expect(document.documentElement.style.getPropertyValue('--lg-frost')).toBe('0.64');
+    expect(document.documentElement.style.getPropertyValue('--caret-glide-ms')).toBe('210ms');
+    unmount();
   });
 });

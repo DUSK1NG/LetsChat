@@ -581,7 +581,7 @@ describe('App', () => {
       payload: { enabled: false }
     });
   });
-  it('applies accent, message size and bubble radius presets from the appearance settings', async () => {
+  it('applies color card, message size and bubble radius presets from the appearance settings', async () => {
     localStorage.clear();
     const bridge = createFakeBridge({
       ...disconnectedState,
@@ -590,20 +590,22 @@ describe('App', () => {
     });
     render(<App bridge={bridge} />);
     await waitFor(() => expect(document.documentElement.dataset.accent).toBe('orange'));
+    expect(document.documentElement.dataset.card).toBe('terracotta');
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     fireEvent.click(screen.getByRole('button', { name: '外观' }));
 
-    fireEvent.click(within(screen.getByRole('radiogroup', { name: '强调色' })).getByRole('radio', { name: '紫' }));
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '主题色' })).getByRole('radio', { name: '暮色' }));
     fireEvent.click(within(screen.getByRole('radiogroup', { name: '消息字号' })).getByRole('radio', { name: '大' }));
     fireEvent.click(within(screen.getByRole('radiogroup', { name: '气泡圆角' })).getByRole('radio', { name: '小圆角' }));
 
     await waitFor(() => expect(document.documentElement.dataset.accent).toBe('violet'));
+    expect(document.documentElement.dataset.card).toBe('dusk');
     expect(document.documentElement.dataset.messageSize).toBe('large');
     expect(document.documentElement.dataset.bubbleRadius).toBe('small');
-    expect(JSON.parse(localStorage.getItem('lan-chat.settings') ?? '{}')).toMatchObject({ accent: 'violet', messageSize: 'large', bubbleRadius: 'small' });
+    expect(JSON.parse(localStorage.getItem('lan-chat.settings') ?? '{}')).toMatchObject({ card: 'dusk', accent: 'violet', messageSize: 'large', bubbleRadius: 'small' });
   });
 
-  it('marks the notification settings as not yet available and returns to the chat', async () => {
+  it('persists desktop notification settings and returns to the chat', async () => {
     const bridge = createFakeBridge({
       ...disconnectedState,
       connection: { phase: 'connected', statusText: '已连接', retryable: false },
@@ -613,7 +615,10 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '设置' })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     fireEvent.click(screen.getByRole('button', { name: '通知' }));
-    expect(screen.getByText(/暂未开放/)).toBeInTheDocument();
+    const master = screen.getByRole('switch', { name: '桌面通知' });
+    expect(master).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(master);
+    expect(master).toHaveAttribute('aria-checked', 'false');
 
     fireEvent.click(screen.getByRole('button', { name: '返回聊天' }));
     expect(screen.getByRole('heading', { name: '# lobby' })).toBeInTheDocument();

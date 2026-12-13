@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type RefObject } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { ImagePlus, Paperclip, SendHorizontal, Smile, X } from 'lucide-react';
 
 import { createCommand } from '../../bridge/chatBridge';
 import type { BridgeState, ChatBridgeClient, CommandResult, MemberSummary } from '../../bridge/types';
 import { useAttachmentUploads } from '../../state/useAttachmentUploads';
+import { getAppSettings } from '../../state/appSettings';
 import { cn } from '../../lib/cn';
-import { ease, easeExit, scaled } from '../../lib/motion';
+import { dissolveAndClearInput, syncInputMotionValue } from '../../lib/inputMotion';
+import { presenceExitMs } from '../../lib/motion';
+import { usePresence } from '../../lib/presence';
 import { CommandFeedback } from '../CommandFeedback';
 import { Avatar } from '../ui/avatar';
 import { IconButton } from '../ui/icon-button';
@@ -94,6 +96,9 @@ export function Composer({
     : active?.kind === 'dm' ? `dm:${active.userCode}` : active?.kind === 'group' ? `group:${active.id}` : undefined;
   latestDraftRef.current = draft;
   const hasText = draft.trim().length > 0;
+  const quotePresence = usePresence(Boolean(quote), presenceExitMs(0.2));
+  const emojiPresence = usePresence(emojiOpen, presenceExitMs());
+  const sendPresence = usePresence(hasText, presenceExitMs(0.13));
   const closeEmoji = useCallback((restoreFocus: boolean) => {
     setEmojiOpen(false);
     if (restoreFocus) emojiButtonRef.current?.focus();
@@ -137,6 +142,11 @@ export function Composer({
   }, []);
 
   useLayoutEffect(resizeInput, [draft, resizeInput]);
+
+  const activeConversationId = active ? `${active.kind}:${active.kind === 'dm' ? active.userCode : active.id}` : '';
+  useLayoutEffect(() => {
+    syncInputMotionValue(textareaRef.current);
+  }, [activeConversationId]);
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -204,6 +214,7 @@ export function Composer({
     // When offline/reconnecting and the workspace provides an offline outbox, queue locally instead of failing.
     if (state.connection.phase !== 'connected' && onQueueOffline) {
       onQueueOffline(content);
+      dissolveAndClearInput(textareaRef.current, getAppSettings().clearDissolve);
       onDraftChange('');
       if (quote) onClearQuote?.();
       setFeedback({ status: 'idle', message: '' });
@@ -234,7 +245,10 @@ export function Composer({
       setPending(false);
       onCommandResult(result);
       if (result.ok) {
-        if (latestDraftRef.current === submittedDraft) onDraftChange('');
+        if (latestDraftRef.current === submittedDraft) {
+          dissolveAndClearInput(textareaRef.current, getAppSettings().clearDissolve);
+          onDraftChange('');
+        }
         if (quote) onClearQuote?.();
         setFeedback({ status: 'idle', message: '' });
         return;
@@ -426,10 +440,9 @@ export function Composer({
               })}
             </div>
           )}
-          <AnimatePresence initial={false}>
-            {quote && (
-              <motion.div data-testid="composer-quote" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.2, ease }}
-                className="flex items-center gap-3 border-b border-divider px-4 py-2">
+            {quotePresence.mounted && quote && (
+              <div data-testid="composer-quote" data-state={quotePresence.phase} aria-hidden={quotePresence.phase === 'closing' || undefined}
+                className="composer-quote flex items-center gap-3 border-b border-divider px-4 py-2">
                 <span aria-hidden="true" className="h-8 w-[3px] shrink-0 rounded-full bg-accent" />
                 <blockquote className="min-w-0 flex-1 text-small">
                   <span className="visually-hidden">&gt; </span>
@@ -438,9 +451,8 @@ export function Composer({
                   <span className="block line-clamp-2 whitespace-pre-line text-ink-2">{quote.content}</span>
                 </blockquote>
                 {onClearQuote && <IconButton size="sm" label="移除引用" tooltip="取消回复（Esc）" onClick={onClearQuote}><X size={16} aria-hidden="true" /></IconButton>}
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
           <form ref={sendAnchor} className="flex items-end gap-1 p-1" onSubmit={(event) => { event.preventDefault(); submit(); }}>
             <IconButton label="添加附件" tooltip="发送附件" disabled={!fileTarget && active?.kind !== 'room'}
               onClick={fileTarget ? () => sendFiles() : chooseUpload}>
@@ -471,22 +483,17 @@ export function Composer({
                   <Smile size={20} aria-hidden="true" />
                 </IconButton>
               </span>
-              <AnimatePresence>
-                {emojiOpen && <EmojiPopover theme={theme} onSelect={insertEmoji} onClose={closeEmoji} />}
-              </AnimatePresence>
+              {emojiPresence.mounted && <EmojiPopover state={emojiPresence.phase === 'closing' ? 'closing' : 'open'} theme={theme} onSelect={insertEmoji} onClose={closeEmoji} />}
             </span>
-            <AnimatePresence initial={false}>
-              {hasText && (
-                <motion.span key="send" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.85, transition: { duration: scaled(0.13), ease: easeExit } }}
-                  transition={{ duration: scaled(0.2), ease }}>
+              {sendPresence.mounted && (
+                <span data-state={sendPresence.phase} aria-hidden={sendPresence.phase === 'closing' || undefined}
+                  className="composer-send">
                   <button type="submit" aria-label="发送消息" title="发送（Enter）" disabled={pending}
                     className={cn('press inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-accent-strong text-on-accent disabled:cursor-not-allowed disabled:opacity-50')}>
-                    <SendHorizontal size={18} aria-hidden="true" />
+                    <SendHorizontal size={18} aria-hidden="true" className="translate-x-[1px]" />
                   </button>
-                </motion.span>
+                </span>
               )}
-            </AnimatePresence>
           </form>
         </div>
       </div>

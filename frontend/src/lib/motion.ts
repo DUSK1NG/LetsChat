@@ -40,6 +40,22 @@ export function scaled(seconds: number) {
   return effectsDisabled() ? 0 : seconds * motionScale;
 }
 
+/** Exit duration in milliseconds for `usePresence`, matching the CSS `--dur-*` tokens. */
+export function presenceExitMs(seconds: number = duration.exit) {
+  return Math.round(scaled(seconds) * 1000);
+}
+
+/* JS-driven motion (the scroll glide, the row spring) cannot be handed to CSS, so behaviour tests
+ * need the same escape hatch Framer Motion used to provide: pin it to its end state instead of
+ * waiting on requestAnimationFrame. Never set outside the test setup. */
+let jsMotionSkipped = false;
+export function setJsMotionSkipped(skip: boolean) {
+  jsMotionSkipped = skip;
+}
+export function isJsMotionSkipped() {
+  return jsMotionSkipped;
+}
+
 /** Reactively tracks OS prefers-reduced-motion changes. */
 export function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(prefersReducedMotion);

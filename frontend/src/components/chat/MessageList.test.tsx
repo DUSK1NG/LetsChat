@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createFakeBridge } from '../../bridge/chatBridge';
@@ -315,5 +315,209 @@ describe('MessageList', () => {
     expect(screen.queryByTestId('message-b1')).not.toBeInTheDocument();
     expect(screen.getByRole('separator', { name: '以下为新消息' }).nextElementSibling).toBe(screen.getByTestId('message-c2'));
     expect(document.querySelector('[data-entering]')).toBeNull();
+  });
+
+  it('uses hysteresis (<40px lock, >80px unlock) for bottom lock and jumps to latest when reopening an all-read conversation', async () => {
+    const roomA = withMessages([receivedMessage('a1'), receivedMessage('a2')]);
+    const roomB: BridgeState = {
+      ...baseState,
+      navigation: { page: 'workspace', activeConversation: { kind: 'room', id: 'design', title: 'design' } },
+      activeMessages: [receivedMessage('b1'), receivedMessage('b2')]
+    };
+    const bridge = createFakeBridge(roomA);
+    const { rerender } = render(<MessageList bridge={bridge} state={roomA} entryUnread={0} />);
+    const timelineA = screen.getByTestId('message-timeline');
+
+    // Distance = 1000 - 200 - 740 = 60px (within 40..80 hysteresis deadband) while locked -> stays locked (no 回到底部 button)
+    setScrollableGeometry(timelineA, 740);
+    fireEvent.scroll(timelineA);
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull();
+
+    // Distance = 1000 - 200 - 680 = 120px (>80px) -> unlocks from bottom
+    timelineA.scrollTop = 680;
+    fireEvent.scroll(timelineA);
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+
+    // Distance = 60px while unlocked -> remains unlocked until < 40px
+    timelineA.scrollTop = 740;
+    fireEvent.scroll(timelineA);
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+
+    // Switch to Room B and back to Room A (all read, entryUnread = 0) -> jumps straight to the latest message at bottom
+    rerender(<MessageList bridge={bridge} state={roomB} entryUnread={0} />);
+    rerender(<MessageList bridge={bridge} state={roomA} entryUnread={0} />);
+    const reopenedTimelineA = screen.getByTestId('message-timeline');
+    expect(reopenedTimelineA.scrollTop).toBe(1000);
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull());
+  });
+
+  it('starts at the first unread message when history arrives asynchronously after switching conversations', () => {
+    const roomA = withMessages([receivedMessage('a1')]);
+    const roomBEmpty: BridgeState = {
+      ...baseState,
+      navigation: { page: 'workspace', activeConversation: { kind: 'room', id: 'design', title: 'design' } },
+      activeMessages: []
+    };
+    const roomBLoaded: BridgeState = {
+      ...roomBEmpty,
+      activeMessages: [receivedMessage('b1'), receivedMessage('b2'), receivedMessage('b3'), receivedMessage('b4')]
+    };
+    const bridge = createFakeBridge(roomA);
+    const { rerender } = render(<MessageList bridge={bridge} state={roomA} entryUnread={0} />);
+
+    // First snapshot after clicking room B: conversation switched, history still loading (empty)
+    rerender(<MessageList bridge={bridge} state={roomBEmpty} entryUnread={2} />);
+    // Second snapshot: server history arrives
+    rerender(<MessageList bridge={bridge} state={roomBLoaded} entryUnread={2} />);
+
+    expect(screen.getByRole('separator', { name: '以下为新消息' }).nextElementSibling).toBe(screen.getByTestId('message-b3'));
+    // History load must NOT replay entry animations on all fetched messages
+    expect(document.querySelector('[data-entering]')).toBeNull();
+  });
+
+  it('clamps unread divider to the oldest loaded message when entryUnread exceeds loaded rows, and keeps it anchored when earlier history prepends', () => {
+    const dmWithCachedUnread: BridgeState = {
+      ...baseState,
+      navigation: { page: 'workspace', activeConversation: { kind: 'dm', id: 'B002', userCode: 'B002', title: 'Bob' } },
+      activeMessages: [receivedMessage('m49'), receivedMessage('m50')]
+    };
+    const dmWithFullHistory: BridgeState = {
+      ...dmWithCachedUnread,
+      activeMessages: [receivedMessage('m47'), receivedMessage('m48'), receivedMessage('m49'), receivedMessage('m50')]
+    };
+    const bridge = createFakeBridge(dmWithCachedUnread);
+    const { rerender } = render(<MessageList bridge={bridge} state={dmWithCachedUnread} entryUnread={5} />);
+
+    // 5 unread > 2 loaded -> divider starts at the oldest loaded unread message (m49)
+    expect(screen.getByRole('separator', { name: '以下为新消息' }).nextElementSibling).toBe(screen.getByTestId('message-m49'));
+
+    // Earlier history prepends -> divider stays anchored at m49 (first unread on entry)
+    rerender(<MessageList bridge={bridge} state={dmWithFullHistory} entryUnread={5} />);
+    expect(screen.getByRole('separator', { name: '以下为新消息' }).nextElementSibling).toBe(screen.getByTestId('message-m49'));
+    expect(document.querySelector('[data-entering]')).toBeNull();
+  });
+
+  it('stays pinned to the latest message when row heights expand right after opening an all-read conversation, until user scrolls manually', () => {
+    const roomA = withMessages([receivedMessage('a1')]);
+    const roomB: BridgeState = {
+      ...baseState,
+      navigation: { page: 'workspace', activeConversation: { kind: 'room', id: 'skura', title: 'skura' } },
+      activeMessages: [receivedMessage('s1'), receivedMessage('s2'), receivedMessage('s3')]
+    };
+    const bridge = createFakeBridge(roomA);
+    const { rerender } = render(<MessageList bridge={bridge} state={roomA} entryUnread={0} />);
+    const timeline = screen.getByTestId('message-timeline');
+    let currentScrollHeight = 1000;
+    Object.defineProperties(timeline, {
+      scrollHeight: { configurable: true, get: () => currentScrollHeight },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTop: { configurable: true, writable: true, value: 0 }
+    });
+
+    // Switch to all-read conversation -> snaps immediately to bottom (1000)
+    rerender(<MessageList bridge={bridge} state={roomB} entryUnread={0} />);
+    expect(timeline.scrollTop).toBe(1000);
+
+    // Virtualizer measures taller file cards -> scrollHeight grows to 2200 and browser fires scroll while scrollTop was still 1000
+    currentScrollHeight = 2200;
+    fireEvent.scroll(timeline);
+    expect(timeline.scrollTop).toBe(2200);
+    expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull();
+
+    // Once user explicitly scrolls up via wheel, bottom pin releases immediately
+    fireEvent.wheel(timeline);
+    timeline.scrollTop = 300;
+    fireEvent.scroll(timeline);
+    expect(timeline.scrollTop).toBe(300);
+    expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+  });
+
+  it('shows reply effect for waiting Bot replies and newly arriving human replies', () => {
+    const botState: BridgeState = {
+      ...baseState,
+      edition: 'online',
+      navigation: {
+        page: 'workspace',
+        activeConversation: { kind: 'dm', id: 'BOT001', userCode: 'BOT001', title: 'AstrBot', isBot: true }
+      },
+      activeMessages: [receivedMessage('b-old')]
+    };
+    const bridge = createFakeBridge(botState);
+    const { rerender } = render(<MessageList bridge={bridge} state={botState} />);
+
+    // User sends a new message to AstrBot -> waiting indicator appears immediately with reply effect
+    rerender(<MessageList bridge={bridge} state={{ ...botState, activeMessages: [receivedMessage('b-old'), message('self-q1')] }} />);
+    const thinking = screen.getByTestId('bot-thinking-indicator');
+    expect(thinking).toBeInTheDocument();
+    expect(thinking.querySelector('.fx-sweep, .fx-wash')).not.toBeNull();
+
+    // Once AstrBot replies, the waiting indicator clears and the arriving reply carries data-reply-fx
+    rerender(
+      <MessageList
+        bridge={bridge}
+        state={{ ...botState, activeMessages: [receivedMessage('b-old'), message('self-q1'), { ...receivedMessage('bot-a1'), userCode: 'BOT001', displayName: 'AstrBot' }] }}
+      />
+    );
+    expect(screen.queryByTestId('bot-thinking-indicator')).toBeNull();
+    expect(screen.getByTestId('message-bot-a1')).toHaveAttribute('data-reply-fx');
+
+    // Human peer conversation: arriving reply also carries data-reply-fx
+    const humanState = withMessages([receivedMessage('h1')]);
+    rerender(<MessageList bridge={bridge} state={humanState} />);
+    rerender(<MessageList bridge={bridge} state={withMessages([receivedMessage('h1'), receivedMessage('h2')])} />);
+    expect(screen.getByTestId('message-h2')).toHaveAttribute('data-reply-fx');
+  });
+
+  it('reopens at the restored scroll anchor instead of the bottom (spec §4 滚动位置恢复)', () => {
+    const rows = [receivedMessage('m1'), receivedMessage('m2'), receivedMessage('m3'), receivedMessage('m4')];
+    const state = withMessages(rows);
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push((this as HTMLElement).dataset.testid ?? '');
+    };
+    try {
+      const onAnchor = vi.fn();
+      render(<MessageList bridge={createFakeBridge(state)} state={state} restoreAnchorId="m2" onScrollAnchorChange={onAnchor} />);
+
+      expect(scrolled).toContain('message-m2');
+      expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+      expect(onAnchor).toHaveBeenCalledWith('m2');
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it('lets the unread divider outrank a restored scroll anchor (spec §4, §5)', () => {
+    const rows = [receivedMessage('m1'), receivedMessage('m2'), receivedMessage('m3')];
+    const state = withMessages(rows);
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push((this as HTMLElement).dataset.testid ?? '');
+    };
+    try {
+      render(<MessageList bridge={createFakeBridge(state)} state={state} entryUnread={1} restoreAnchorId="m1" />);
+
+      expect(screen.getByRole('separator', { name: '以下为新消息' }).nextElementSibling).toBe(screen.getByTestId('message-m3'));
+      expect(scrolled).not.toContain('message-m1');
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it('reports the top-most visible message as the scroll anchor and clears it at the bottom (spec §4)', async () => {
+    const state = withMessages([receivedMessage('m1'), receivedMessage('m2'), receivedMessage('m3'), receivedMessage('m4')]);
+    const onAnchor = vi.fn();
+    render(<MessageList bridge={createFakeBridge(state)} state={state} onScrollAnchorChange={onAnchor} />);
+    const timeline = screen.getByTestId('message-timeline');
+
+    setScrollableGeometry(timeline, 0);
+    fireEvent.scroll(timeline);
+    await waitFor(() => expect(onAnchor).toHaveBeenLastCalledWith('m1'));
+
+    setScrollableGeometry(timeline, 800);
+    fireEvent.scroll(timeline);
+    await waitFor(() => expect(onAnchor).toHaveBeenLastCalledWith(null));
   });
 });

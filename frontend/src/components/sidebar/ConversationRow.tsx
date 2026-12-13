@@ -4,6 +4,7 @@ import { Bell, BellOff, Bot, Lock, MonitorSmartphone } from 'lucide-react';
 import { Avatar } from '../ui/avatar';
 import { ContextMenu } from '../ui/menu';
 import { cn } from '../../lib/cn';
+import { useMessageScent } from '../../lib/useMessageScent';
 import { entryLabel, formatUnread, type ConversationEntry } from './conversations';
 
 type ConversationRowProps = {
@@ -27,14 +28,18 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
     ? `${entry.room.memberCount} 人${entry.room.private ? ' · 私有' : ''}`
     : entry.kind === 'group' ? `${entry.group.memberCount} 人`
     : isSelfDevice ? '跨设备传文件与备忘' : `#${entry.direct.userCode}`;
+  // Information scent (spec §信息架构): the last line of the conversation says more about
+  // "is this worth opening" than a member count does, so it takes the second line when known
+  // and the old line survives as the tooltip.
+  const scent = useMessageScent(entry.key);
   const button = (
     <button type="button" aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => onSelect(entry)}
-      className={cn('press group flex h-full w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2 text-left',
+      className={cn('press group flex h-full w-full min-w-0 cursor-pointer items-center gap-2.5 overflow-hidden rounded-[14px] px-2.5 text-left',
         active ? 'bg-active' : 'hover:bg-hover')}>
       <Avatar name={entry.title} seed={entry.seed} size={32}
         online={entry.kind === 'dm' ? entry.online === true : undefined}
         ringClass={active ? 'ring-active' : 'ring-sidebar group-hover:ring-hover'} />
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <span className="flex min-w-0 items-center gap-1">
           {isSelfDevice && (
             <span role="img" aria-label="我的设备" title="我的设备 · 文件传输助手" className="inline-flex shrink-0 text-accent-text"><MonitorSmartphone size={14} aria-hidden="true" /></span>
@@ -50,7 +55,7 @@ export const ConversationRow = memo(function ConversationRow({ entry, active, mu
           )}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-small leading-4 text-ink-3">
-          <span className="truncate">{secondary}</span>
+          <span className={cn('truncate', scent && entry.unread > 0 && 'text-ink-2')} title={scent ? secondary : undefined}>{scent ?? secondary}</span>
           {muted && (
             <span className="inline-flex shrink-0 items-center gap-0.5 text-ink-3" title="已开启免打扰，仅 @我 时提醒">
               <BellOff size={11} aria-hidden="true" data-icon="muted" />仅 @我

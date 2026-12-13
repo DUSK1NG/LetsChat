@@ -60,7 +60,7 @@ export function ApprovalBanner({ requests, onResolve, onOpenAll, now = Date.now 
         </span>
       </div>
       {others > 0 && (
-        <button type="button" onClick={onOpenAll} className="press cursor-pointer text-small text-accent-text hover:underline">还有 {others} 条待处理</button>
+          <button type="button" onClick={onOpenAll} className="num press cursor-pointer text-small text-accent-text hover:underline">还有 {others} 条待处理</button>
       )}
       <div className="flex shrink-0 gap-2">
         <Button variant="danger-outline" size="sm" disabled={expired} onClick={() => onResolve(current, false)}>拒绝</Button>

@@ -524,7 +524,7 @@ export function RemoteConnectionPage({ bridge, state, mode, onBack }: {
         <strong className="text-body font-medium">输入房主给你的入房码</strong>
         <JoinCodeInput value={joinCode} onChange={setJoinCode} onComplete={(code) => connect(code)} disabled={busy || locked} shakeToken={shakeToken} />
         {locked ? (
-          <p role="status" className="text-small text-warning">错误次数过多，{lockLeft} 秒后可重试</p>
+        <p role="status" className="num text-small text-warning">错误次数过多，{lockLeft} 秒后可重试</p>
         ) : failed && attemptsLeft !== undefined && attemptsLeft > 0 ? (
           <p role="status" className="text-small text-warning">入房码不对，还可以再试 {attemptsLeft} 次</p>
         ) : (

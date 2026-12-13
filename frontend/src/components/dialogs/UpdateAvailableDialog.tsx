@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import { CheckCircle2, Download, ExternalLink, RefreshCw, ShieldCheck } from 'lucide-react';
 
 import type { DesktopUpdate, desktopUpdateRuntime } from '../../app/runtimeBridge';
@@ -9,7 +8,7 @@ import { LChatMark } from '../brand/LChatBrand';
 import { Button } from '../ui/button';
 import { SegmentedRadio } from '../ui/controls';
 import { Dialog } from '../ui/dialog';
-import { ease, useEffectsDisabled } from '../../lib/motion';
+import { useEffectsDisabled } from '../../lib/motion';
 import type { UpdateSource } from '../../state/appSettings';
 
 export type UpdateRuntimeApi = NonNullable<ReturnType<typeof desktopUpdateRuntime>>;
@@ -184,18 +183,16 @@ export function UpdateAvailableDialog({
           <div className="scroll-thin max-h-[200px] overflow-y-auto overscroll-contain rounded-md border border-divider bg-bg px-4 py-3">
             <ul className="flex flex-col gap-2">
               {noteItems.map((line, index) => (
-                <motion.li
+                <li
                   key={`${index}-${line}`}
                   data-update-note-item=""
                   data-motion-instant={reduced ? 'true' : undefined}
-                  initial={reduced ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={reduced ? { duration: 0 } : { duration: 0.2, ease, delay: 0.08 + 0.035 * index }}
-                  className="flex items-start gap-2 text-body text-ink"
+                  className={reduced ? 'flex items-start gap-2 text-body text-ink' : 'stagger-item flex items-start gap-2 text-body text-ink'}
+                  style={reduced ? undefined : { animationDelay: `${0.08 + 0.035 * index}s` }}
                 >
                   <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-accent" />
                   <span className="min-w-0 break-words">{line}</span>
-                </motion.li>
+                </li>
               ))}
             </ul>
           </div>

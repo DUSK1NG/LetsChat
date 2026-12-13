@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest';
-import { MotionGlobalConfig } from 'framer-motion';
 import { vi } from 'vitest';
 
-// Behaviour tests do not wait for animations: Framer Motion jumps straight to the end state.
-MotionGlobalConfig.skipAnimations = true;
+import { setJsMotionSkipped } from './lib/motion';
+
+// Behaviour tests do not wait for animations: JS-driven motion jumps straight to the end state.
+setJsMotionSkipped(true);
 
 // jsdom gaps that Radix UI and @tanstack/react-virtual rely on.
 class ResizeObserverStub {

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { motion, useIsPresent } from 'framer-motion';
 
-import { duration, ease, easeExit, scaled } from '../../lib/motion';
 import { Skeleton } from '../ui/states';
 
-type EmojiPopoverProps = { onSelect: (emoji: string) => void; onClose: (restoreFocus: boolean) => void; theme: 'dark' | 'light' };
+type EmojiPopoverProps = {
+  onSelect: (emoji: string) => void;
+  onClose: (restoreFocus: boolean) => void;
+  theme: 'dark' | 'light';
+  /** Exit phase from the parent's `usePresence`; only `open` keeps the picker interactive. */
+  state?: 'open' | 'closing';
+};
 
 type PickerRows = Record<number, boolean>;
 // emoji-mart 5.6 exposes its mounted Preact component on the custom element.
@@ -27,10 +31,10 @@ type EmojiMartElement = HTMLElement & {
  * declares React 16–18, so the framework-free web component is used directly; it and
  * its data are code-split and loaded on first open. Esc or a click outside closes it.
  */
-export function EmojiPopover({ onSelect, onClose, theme }: EmojiPopoverProps) {
+export function EmojiPopover({ onSelect, onClose, theme, state = 'open' }: EmojiPopoverProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState(false);
-  const isPresent = useIsPresent();
+  const active = state === 'open';
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
 
@@ -137,7 +141,7 @@ export function EmojiPopover({ onSelect, onClose, theme }: EmojiPopoverProps) {
   }, [theme]);
 
   useEffect(() => {
-    if (!isPresent) return;
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(true); } };
     const onPointer = (event: PointerEvent) => {
       const host = hostRef.current?.parentElement;
@@ -146,16 +150,13 @@ export function EmojiPopover({ onSelect, onClose, theme }: EmojiPopoverProps) {
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onPointer);
     return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointer); };
-  }, [isPresent, onClose]);
+  }, [active, onClose]);
 
   return (
-    <motion.div role="dialog" aria-label="表情选择器" inert={!isPresent} aria-hidden={!isPresent || undefined}
-      initial={{ opacity: 0, y: 6, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 6, scale: 0.97, transition: { duration: scaled(duration.exit), ease: easeExit } }}
-      transition={{ duration: scaled(duration.open), ease, opacity: { duration: scaled(duration.surface), ease } }}
-      className="surface-glass absolute bottom-full right-0 z-30 mb-2 origin-bottom-right overflow-hidden rounded-[12px] border border-divider bg-sidebar shadow-dialog">
+    <div role="dialog" aria-label="表情选择器" data-state={state} inert={!active} aria-hidden={!active || undefined}
+      className="emoji-popover surface-glass absolute bottom-full right-0 z-30 mb-2 origin-bottom-right overflow-hidden rounded-[12px] border border-divider bg-sidebar shadow-dialog">
       {!loaded && <div className="flex h-[360px] w-[352px] flex-col gap-2 p-4"><Skeleton className="h-9 w-full" /><Skeleton className="h-full w-full" /></div>}
       <div ref={hostRef} className="emoji-host" />
-    </motion.div>
+    </div>
   );
 }

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { CheckCircle2, Loader2, WifiOff } from 'lucide-react';
 
 import type { BridgeState } from '../../bridge/types';
 import { cn } from '../../lib/cn';
+import { presenceExitMs } from '../../lib/motion';
+import { usePresence } from '../../lib/presence';
 import { Button } from '../ui/button';
 
 type ConnectionBannerProps = { connection: BridgeState['connection']; onReconnect?: () => void };
@@ -32,14 +33,14 @@ export function ConnectionBanner({ connection, onReconnect }: ConnectionBannerPr
   const down = connection.phase === 'error' || connection.phase === 'idle';
   const visible = busy || down || recovered;
   const attempt = connection.reconnectAttempt;
+  const presence = usePresence(visible, presenceExitMs(0.2));
 
   return (
-    <AnimatePresence initial={false}>
-      {visible && (
-        <motion.div key="banner" role="status" aria-live="polite" data-testid="connection-banner"
-          initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-          className={cn('flex h-8 shrink-0 items-center gap-2 px-4 text-small',
+    <>
+      {presence.mounted && (
+        <div role="status" aria-live="polite" data-testid="connection-banner" data-state={presence.phase}
+          aria-hidden={presence.phase === 'closing' || undefined}
+          className={cn('connection-banner flex h-8 shrink-0 items-center gap-2 px-4 text-small',
             recovered ? 'bg-sidebar text-online' : 'bg-sidebar text-warning')}>
           {recovered ? <CheckCircle2 size={16} aria-hidden="true" />
             : busy ? <Loader2 size={16} aria-hidden="true" className="animate-[spin_0.8s_linear_infinite]" />
@@ -48,8 +49,8 @@ export function ConnectionBanner({ connection, onReconnect }: ConnectionBannerPr
             {recovered ? '已重新连接' : `${connection.statusText}${busy && attempt ? ` · 第 ${attempt} 次重连` : ''}`}
           </span>
           {down && onReconnect && <Button variant="ghost" size="sm" className="h-6 text-warning hover:text-warning" onClick={onReconnect}>重新连接</Button>}
-        </motion.div>
+        </div>
       )}
-    </AnimatePresence>
+    </>
   );
 }
