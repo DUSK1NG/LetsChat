@@ -19,12 +19,14 @@
   unicode-range: U+2E80-303F, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 
-@custom-variant dark (&:where(html:not([data-theme='light']) *));
+@custom-variant dark (&:where(html[data-theme='dark'] *));
 
 @theme inline {
   --color-bg: var(--bg);
   --color-bg-chat-to: var(--bg-chat-to);
   --color-sidebar: var(--bg-sidebar);
+  --color-card: var(--bg-card);
+  --color-well: var(--bg-well);
   --color-hover: var(--bg-hover);
   --color-active: var(--bg-active);
   --color-elevated: var(--bg-elevated);
@@ -96,6 +98,7 @@
     font-family: var(--font);
     font-size: var(--text-body);
     font-size-adjust: from-font;
+    font-kerning: normal;
     line-height: var(--leading-body);
     color: var(--text);
     background: var(--bg);
@@ -104,12 +107,13 @@
   }
   button, input, select, textarea { font: inherit; color: inherit; }
   input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
+  input, textarea { caret-color: var(--text); }
   ::selection { background: var(--accent-soft); }
-  /* 全局 focus-visible：2px 强调色，偏移 2px */
-  :where(button, a, input, textarea, select, [role='button'], [role='tab'], [role='radio'], [role='menuitem'], [tabindex]):focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
+:where(button, a, input, textarea, select, [role='button'], [role='tab'], [role='radio'], [role='menuitem'], [tabindex]):focus-visible {
+  /* --accent 在浅色底上仅 3.12:1（#fafafa 上 2.99:1），焦点环改用 --focus-ring（accent-text） */
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 }
 
 @layer components {
@@ -125,11 +129,10 @@
 }
 
 @layer utilities {
-  /* 细滚动条：仅悬停容器时显示 */
   .scroll-thin { scrollbar-width: thin; scrollbar-color: transparent transparent; }
   .scroll-thin:hover { scrollbar-color: var(--border-control) transparent; }
-  .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
-  .scroll-thin::-webkit-scrollbar-thumb { background: transparent; border-radius: 9999px; border: 2px solid transparent; background-clip: content-box; }
+  .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scroll-thin::-webkit-scrollbar-thumb { background: transparent; border-radius: 9999px; }
   .scroll-thin:hover::-webkit-scrollbar-thumb { background-color: var(--border-control); }
   .scroll-thin::-webkit-scrollbar-track { background: transparent; }
 
@@ -140,6 +143,14 @@
     position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
   }
+
+  .border:where(.border-divider) { border-width: 0.5px; }
+  .border-x:where(.border-divider) { border-left-width: 0.5px; border-right-width: 0.5px; }
+  .border-y:where(.border-divider) { border-top-width: 0.5px; border-bottom-width: 0.5px; }
+  .border-t:where(.border-divider) { border-top-width: 0.5px; }
+  .border-r:where(.border-divider) { border-right-width: 0.5px; }
+  .border-b:where(.border-divider) { border-bottom-width: 0.5px; }
+  .border-l:where(.border-divider) { border-left-width: 0.5px; }
 }
 
 :where(.press, button, [role='button'], [role='menuitem'], [role='option']) {
@@ -153,53 +164,202 @@
   }
 }
 :where(button:has(> svg:only-child)) { --button-press-scale: var(--press-icon-scale); }
+:where(.surface-glass.press) { --button-press-scale: var(--glass-press-scale); }
 
-.conversation-filter::before {
+/* ==========================================================================
+   Calm Solid Surfaces vs Floating Liquid Glass Controls & Squircle Curvature
+   ========================================================================== */
+.app-atmosphere { background: var(--bg); }
+.surface-chrome { background-color: var(--surface-chrome); }
+
+.solid-card {
+  background: var(--bg-card);
+  border: 0;
+  corner-shape: squircle;
+  box-shadow: var(--card-shadow);
+}
+
+.surface-glass {
+  position: relative;
+  border: 0;
+  corner-shape: squircle;
+  background-color: var(--lg-panel-bg);
+  background-image: var(--lg-meniscus);
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular),
+    inset 0 -1px 0 0 var(--lg-rim-bot),
+    var(--lg-shadow-sm);
+}
+
+.lg-elevated {
+  position: relative;
+  border: 0;
+  corner-shape: squircle;
+  background-color: var(--lg-elevated-bg);
+  background-image: var(--lg-meniscus);
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular),
+    inset 0 -1px 0 0 var(--lg-rim-bot),
+    var(--lg-shadow);
+}
+
+/* Rim refraction (lib/glassRefraction.ts): the SVG filter carries the blur itself so the rim
+   stays sharp while the middle is frosted; `data-refract` is only set where it renders. */
+.surface-glass[data-refract],
+.lg-elevated[data-refract] {
+  backdrop-filter: var(--lg-refract) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+}
+
+/* ==========================================================================
+   Crystal-Clear Sliding Glass Lenses (Zero blur over text + 40ms follow-through)
+   ========================================================================== */
+.seg-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 15px;
+  corner-shape: squircle;
+  border: 0;
+  background: var(--bg-well);
+  user-select: none;
+  touch-action: pan-y;
+}
+.seg-pill.seg-pill-grid { display: grid; width: 100%; }
+
+.glass-lens-thumb {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: calc(100% - 6px);
+  border-radius: 12px;
+  corner-shape: squircle;
+  border: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--lens-bg);
+  backdrop-filter: var(--lens-filter);
+  -webkit-backdrop-filter: var(--lens-filter);
+  box-shadow: var(--lens-shadow);
+  /* transform is driven frame-by-frame by lib/spring.ts (velocity-continuous retargeting);
+     only scale and width stay on CSS so they cannot fight the spring loop. */
+  transition: scale 240ms var(--ease), width 360ms var(--ease) 40ms, opacity 160ms ease;
+  will-change: transform, width;
+}
+.seg-pill.dragging .glass-lens-thumb { scale: 1.05 0.96; }
+.seg-pill.gliding .glass-lens-thumb { scale: 1.04 0.96; }
+
+.glass-lens-thumb-v {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 0;
+  border-radius: 14px;
+  corner-shape: squircle;
+  border: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--lens-bg);
+  backdrop-filter: var(--lens-filter);
+  -webkit-backdrop-filter: var(--lens-filter);
+  box-shadow: var(--lens-shadow);
+  transition: scale 240ms var(--ease), height 360ms var(--ease) 40ms, opacity 160ms ease;
+  will-change: transform, height;
+}
+.dragging-v .glass-lens-thumb-v { scale: 0.98 1.03; }
+.glass-lens-thumb[data-refract],
+.glass-lens-thumb-v[data-refract] {
+  backdrop-filter: var(--lg-refract) var(--lens-filter);
+}
+
+.seg-pill-item {
+  position: relative;
+  z-index: 1;
+  transition: color 220ms ease 55ms, transform 260ms var(--ease) 45ms;
+}
+.seg-pill-item[aria-selected='true'],
+.seg-pill-item[data-state='checked'],
+.seg-pill-item[aria-current='page'],
+.seg-pill-item.under-lens {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.frost-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent) var(--pct, 38%), var(--divider) var(--pct, 38%));
+  outline: none;
+  cursor: pointer;
+}
+.frost-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--text-on-accent);
+  border: 0;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.28), 0 0 0 2px var(--accent);
+  transition: transform 150ms var(--ease);
+}
+.frost-slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
+
+.swatch-btn {
+  width: 20px;
+  height: 20px;
+  position: relative;
+  border-radius: 999px;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 220ms var(--ease), box-shadow 180ms ease;
+}
+/* The dot stays 20px, but the pointer target is 32px: a 20px target is under the 24px minimum
+   and a miss on a colour swatch means the user has to re-aim and try again. */
+.swatch-btn::before {
   content: '';
   position: absolute;
-  z-index: -1;
-  pointer-events: none;
-  inset-block: var(--space-0-5);
-  left: var(--space-0-5);
-  width: calc((100% - 2 * var(--space-0-5)) / 3);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--bg-hover);
-  transform: translateX(var(--filter-offset, 0%));
-  transition: transform var(--dur-panel) var(--ease-move);
+  inset: -6px;
+  border-radius: 999px;
 }
-.conversation-filter:has(> :nth-child(2)[aria-selected='true']) { --filter-offset: 100%; }
-.conversation-filter:has(> :nth-child(3)[aria-selected='true']) { --filter-offset: 200%; }
+.swatch-btn:hover { transform: translateY(-2px) scale(1.14); }
+.swatch-btn[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--text);
+  transform: scale(1.08);
+}
 
+/* Fallback CSS indicator for conversation-filter when lens thumb is absent (e.g. forced-colors) */
 @media (forced-colors: active) {
-  .conversation-filter::before { border-color: Highlight; }
+  .glass-lens-thumb,
+  .glass-lens-thumb-v {
+    border: 1px solid Highlight;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
-@property --cirrus-frost {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 1;
+/* ==========================================================================
+   Smooth Depth-Glide View & Search Transitions (Zero Blur Jitter)
+   ========================================================================== */
+/* backwards, not both: a fill left on after the entry makes this wrapper a backdrop root and the
+   glass header/composer inside it stop frosting the messages under them (glassBackdrop.test.ts). */
+.view-enter { animation: view-enter var(--dur-panel) var(--ease) backwards; }
+@keyframes view-enter {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.992); }
+  to { opacity: 1; transform: none; }
 }
 
-.app-atmosphere {
-  background: radial-gradient(ellipse at 64% 18%, var(--accent-soft), transparent 57%),
-    linear-gradient(155deg, var(--bg), var(--bg-chat-to));
-}
-
-.surface-chrome { background-color: var(--surface-chrome); }
-.surface-glass {
-  background-color: var(--surface-glass);
-  border: 1px solid var(--surface-edge);
-  backdrop-filter: blur(18px) saturate(120%);
-}
-
-.view-enter { animation: view-enter var(--dur-panel) var(--ease) both; }
 .chat-search-field {
   display: flex;
   transform-origin: right center;
   transition: opacity var(--dur-surface) var(--ease), transform var(--dur-panel) var(--ease);
 }
-
 .chat-search-field[data-state='closed'] {
   display: none;
   opacity: 0;
@@ -207,7 +367,6 @@
   transition: display var(--dur-exit), opacity var(--dur-exit) var(--ease-exit), transform var(--dur-exit) var(--ease-exit);
   transition-behavior: allow-discrete;
 }
-
 .chat-search-toggle > svg {
   position: absolute;
   pointer-events: none;
@@ -225,7 +384,6 @@
     .chat-search-field { flex: 1; }
   }
 }
-
 @starting-style {
   .chat-search-field[data-state='open'] {
     opacity: 0;
@@ -234,144 +392,208 @@
 }
 
 .dialog-surface[data-state='closed'] { pointer-events: none; }
-.composer-surface:focus-within { border-color: var(--accent); }
-.composer-surface { border-radius: 16px; box-shadow: none; }
+.composer-surface {
+  border-radius: 22px;
+  corner-shape: squircle;
+  transition: box-shadow 180ms var(--ease);
+}
+/* `auto` becomes a transition target, so folding parts animate to their natural size in CSS. */
+:root { interpolate-size: allow-keywords; }
 
-body:has(.chat-workspace) {
-  --font: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+/* AI 思考过程：<details> 的可折叠部分按内容高度展开/收起，不量高、不跑 JS。 */
+.message-reasoning::details-content {
+  block-size: 0;
+  overflow: clip;
+  transition: block-size var(--dur-panel) var(--ease), content-visibility var(--dur-panel) allow-discrete;
+}
+.message-reasoning[open]::details-content { block-size: auto; }
+
+/* The draft field grows with its text up to the inline max-height (six lines), then scrolls. */
+@supports (field-sizing: content) {
+  .composer-input { field-sizing: content; overflow-y: auto; }
+}
+.composer-surface:focus-within {
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular),
+    0 0 0 2px var(--focus-ring),
+    var(--lg-shadow);
 }
 
 .chat-pane { container-type: inline-size; }
+/* Messages run under the floating glass header and composer; in the thin gaps the glass leaves at
+   the window edges (header mt-2.5, composer pb-4) they fade out instead of being cut on a line. */
+.cirrus-history[data-under-chrome] {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
+}
 .chat-column {
-  /* Size both columns from the pane, including when the history reserves scrollbar gutters. */
   inline-size: min(100%, var(--chat-column-width), calc(100cqi - 2 * var(--chat-column-gutter)));
   margin-inline: auto;
 }
 
 .menu-surface {
   --menu-offset: -4px;
+  border-radius: 16px;
+  corner-shape: squircle;
   transform-origin: var(--radix-dropdown-menu-content-transform-origin,
     var(--radix-context-menu-content-transform-origin, var(--radix-select-content-transform-origin, top left)));
 }
 .menu-surface[data-side='top'] { --menu-offset: 4px; }
 .menu-surface[data-side='left'], .menu-surface[data-side='right'] { --menu-offset: 0px; }
-.menu-surface[data-state='open'] { animation: menu-reveal var(--dur-enter) var(--ease) both; }
+.menu-surface[data-state='open'] {
+  animation: menu-fade-in var(--dur-surface) var(--ease) both,
+    menu-expand var(--dur-panel) var(--ease) both;
+}
 .menu-surface[data-state='closed'] {
   pointer-events: none;
   animation: menu-dismiss var(--dur-exit) var(--ease-exit) both;
 }
 
-body:has(.chat-workspace) .menu-surface {
-  border-radius: 12px;
-}
-
-body:has(.chat-workspace) .menu-surface[data-state='open'] {
-  animation: menu-fade-in var(--dur-surface) var(--ease) both,
-    menu-expand var(--dur-panel) var(--ease) both;
-}
-
-@keyframes view-enter { from { opacity: 0; transform: translateY(5px); } }
-@keyframes menu-reveal {
-  from { opacity: 0; transform: translateY(var(--menu-offset)) scale(.96); }
-  to { opacity: 1; transform: none; }
-}
 @keyframes menu-dismiss {
   to { opacity: 0; transform: translateY(var(--menu-offset)) scale(.96); }
 }
 @keyframes menu-fade-in { from { opacity: 0; } }
 @keyframes menu-expand { from { transform: translateY(var(--menu-offset)) scale(.96); } }
 
-.cirrus-timeline {
-  isolation: isolate;
-}
-
-.cirrus-sky {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  pointer-events: none;
-  mask-image: linear-gradient(transparent, black 55%, transparent);
-}
-
-.cirrus-sky::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: url('../assets/cirrus-sky.jpg') center 58% / cover no-repeat;
-  filter: saturate(.3);
-  opacity: .12;
-}
-
-.cirrus-history {
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable both-edges;
-}
-
-input,
-textarea {
-  caret-color: var(--ink);
-}
-
+/* ==========================================================================
+   Guide-Compliant Caret Glide & Text Motion (transform-only + forced-colors)
+   ========================================================================== */
 .input-motion-overlay {
   position: fixed;
-  z-index: 100;
+  z-index: 120;
   pointer-events: none;
   overflow: hidden;
 }
-
-.input-motion-text {
+.input-motion-text,
+.input-motion-exits,
+.input-motion-probe {
   position: absolute;
   inset: 0 auto auto 0;
-  visibility: hidden;
   overflow-wrap: break-word;
   unicode-bidi: plaintext;
-  transform: var(--input-motion-offset);
+  transform: var(--input-motion-offset, translate(0, 0));
 }
-
+.input-motion-text,
+.input-motion-probe { visibility: hidden; }
 .input-motion-overlay[data-text='true'] .input-motion-text { visibility: visible; }
 
 .input-motion-caret {
   position: absolute;
   inset: 0 auto auto 0;
+  box-sizing: content-box;
   width: 2px;
-  visibility: hidden;
   border-radius: 1px;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: transform;
 }
-
 .input-motion-overlay[data-caret='true'] .input-motion-caret {
   visibility: visible;
-  transition: transform calc(180ms * var(--motion-scale)) var(--ease);
+  transition: transform calc(var(--caret-glide-ms, 80ms) * var(--motion-scale, 1)) var(--ease);
+}
+html[data-effects='off'] .input-motion-overlay[data-caret='true'] .input-motion-caret {
+  transition: none !important;
+  animation: none !important;
+}
+@media (forced-colors: active) {
+  .input-motion-overlay { display: none !important; }
+}
+
+/* ==========================================================================
+   Message Timeline, Liquid Glass Bubbles & 4 Entry Curves
+   ========================================================================== */
+.cirrus-timeline { isolation: isolate; }
+.cirrus-history {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+.message { contain: layout style; }
+.message:not([data-entering='true']) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
 }
 
 .cirrus-bubble-column { max-inline-size: min(560px, 78%); }
 .cirrus-row-content { translate: 0 var(--cirrus-row-offset, 0px); }
+/* Thread entrance + row reflow are CSS-declared now: JS only re-targets --cirrus-row-offset, so a
+   long conversation no longer keeps one animation controller alive per visible row. */
+.cirrus-thread[data-thread-enter='true'] { animation: cirrus-fade var(--dur-surface) var(--ease) both; }
+.cirrus-scroll-bottom[data-state='open'] { animation: cirrus-rise var(--dur-panel) var(--ease) both; }
+.cirrus-scroll-bottom[data-state='closing'] { animation: cirrus-sink var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+@keyframes cirrus-rise { from { opacity: 0; translate: 0 8px; } }
+@keyframes cirrus-sink { to { opacity: 0; translate: 0 8px; } }
+/* Overlay and surface choreography. Every entrance/exit below is CSS keyframes keyed off
+   `data-state`; `usePresence` only decides when the element may unmount, so no animation
+   runtime has to stay alive per surface (内存治理, docs/web-platform-baseline.md §3). */
+.dialog-overlay[data-state='open'] { animation: surface-fade-in var(--dur-surface) var(--ease) both; }
+.dialog-overlay[data-state='closing'] { animation: surface-fade-out var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+.dialog-surface[data-motion-preset='default'][data-state='open'] { animation: dialog-rise var(--dur-panel) var(--ease) both; }
+.dialog-surface[data-motion-preset='spring'][data-state='open'] { animation: dialog-pop 320ms var(--ease-spring) both; }
+.dialog-surface[data-state='closing'] { animation: dialog-sink var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+
+.info-scrim[data-state='open'] { animation: surface-fade-in var(--dur-surface) var(--ease) both; }
+.info-scrim[data-state='closing'] { animation: surface-fade-out var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+.info-panel[data-state='open'] { animation: info-slide-in var(--dur-panel) var(--ease) both; }
+.info-panel[data-state='closing'] { animation: info-slide-out var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+
+.connection-banner[data-state='open'] { animation: banner-drop var(--dur-panel) var(--ease-settle) both; }
+.connection-banner[data-state='closing'] { animation: banner-lift 200ms var(--ease-exit) both; pointer-events: none; }
+
+.composer-quote[data-state='open'] { animation: quote-rise var(--dur-panel) var(--ease) both; }
+.composer-quote[data-state='closing'] { animation: quote-sink 200ms var(--ease-exit) both; pointer-events: none; }
+.composer-send[data-state='open'] { animation: send-pop 200ms var(--ease-spring) both; }
+.composer-send[data-state='closing'] { animation: send-unpop 130ms var(--ease-exit) both; pointer-events: none; }
+
+.emoji-popover[data-state='open'] { animation: emoji-pop var(--dur-panel) var(--ease) both; }
+.emoji-popover[data-state='closing'] { animation: emoji-unpop var(--dur-exit) var(--ease-exit) both; pointer-events: none; }
+
+.drop-overlay[data-state='open'] { animation: surface-fade-in 150ms var(--ease) both; }
+.drop-overlay[data-state='closing'] { animation: surface-fade-out 150ms var(--ease) both; pointer-events: none; }
+
+.stagger-item, .approval-item { animation: item-rise 200ms var(--ease) both; }
+.approval-badge { animation: badge-bump 450ms var(--ease-settle) both; }
+
+@keyframes surface-fade-in { from { opacity: 0; } }
+@keyframes surface-fade-out { to { opacity: 0; } }
+@keyframes dialog-rise { from { opacity: 0; translate: 0 12px; scale: .97; } }
+@keyframes dialog-pop { from { opacity: 0; translate: 0 16px; scale: .92; } }
+@keyframes dialog-sink { to { opacity: 0; translate: 0 12px; scale: .97; } }
+@keyframes info-slide-in { from { opacity: 0; translate: 20px 0; } }
+@keyframes info-slide-out { to { opacity: 0; translate: 20px 0; } }
+@keyframes banner-drop { from { opacity: 0; translate: 0 -8px; } }
+@keyframes banner-lift { to { opacity: 0; translate: 0 -8px; } }
+@keyframes quote-rise { from { opacity: 0; translate: 0 8px; } }
+@keyframes quote-sink { to { opacity: 0; translate: 0 8px; } }
+@keyframes send-pop { from { opacity: 0; scale: .85; } }
+@keyframes send-unpop { to { opacity: 0; scale: .85; } }
+@keyframes emoji-pop { from { opacity: 0; translate: 0 6px; scale: .97; } }
+@keyframes emoji-unpop { to { opacity: 0; translate: 0 6px; scale: .97; } }
+@keyframes item-rise { from { opacity: 0; translate: 0 6px; } }
+@keyframes badge-bump { 0% { scale: 1; } 35% { scale: 1.35; } 65% { scale: .92; } 100% { scale: 1; } }
 .cirrus-word { display: inline-block; max-inline-size: 100%; }
 
+/* Single-layer liquid glass sheen without backdrop-filter stacking (avoids color banding) */
 .cirrus-bubble {
-  --cirrus-tint: var(--bubble-in);
-  --cirrus-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .09 0'/%3E%3C/filter%3E%3Cpath d='M0 0h160v160H0z' filter='url(%23g)'/%3E%3C/svg%3E");
+  position: relative;
+  border: 0;
   border-radius: var(--radius-bubble);
-  padding: 6px 10px;
+  corner-shape: squircle;
+  padding: 9px 14px;
   color: var(--text);
   font-size: var(--message-font-size);
-  line-height: calc(var(--message-font-size) + 9px);
-  backdrop-filter: blur(calc(14px * var(--cirrus-frost)));
+  line-height: calc(var(--message-font-size) + 8px);
   isolation: isolate;
+  background-color: var(--bubble-in);
+  background-image: var(--lg-bubble-sheen);
+  box-shadow:
+    inset 0 1px 0 0 var(--lg-specular),
+    inset 0 -1px 0 0 var(--lg-rim-bot),
+    var(--lg-shadow-sm);
   transition: border-radius 200ms ease-out, scale 160ms ease-out, opacity 160ms ease-out;
 }
-
-.cirrus-bubble::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--cirrus-grain), color-mix(in srgb, var(--cirrus-tint) 85%, transparent);
-  opacity: var(--cirrus-frost);
-  pointer-events: none;
+.message--self .cirrus-bubble {
+  background-color: var(--bubble-out);
 }
-
-.message--self .cirrus-bubble { --cirrus-tint: var(--bubble-out); }
 .message--self[data-group='first'] .cirrus-bubble,
 .message--self[data-group='middle'] .cirrus-bubble { border-end-end-radius: var(--radius-bubble-tail); }
 .message--self[data-group='last'] .cirrus-bubble,
@@ -382,74 +604,390 @@ textarea {
 .message--peer[data-group='middle'] .cirrus-bubble { border-start-start-radius: var(--radius-bubble-tail); }
 
 .cirrus-bubble .message-sender { color: var(--bubble-in-meta); }
-.cirrus-bubble[data-state='open'] { scale: 1.025; }
+.cirrus-bubble[data-state='open'] { scale: 1.02; }
 @media (pointer: coarse) {
   .cirrus-bubble:active:not([data-state='open']) { scale: .97; }
-}
-
-.message[data-entering='true'] {
-  --cirrus-arrival-fade: cirrus-fade var(--dur-enter) var(--ease) both;
-}
-.message--self[data-entering='true'] .cirrus-bubble-column {
-  transform-origin: bottom right;
-  animation: cirrus-send var(--dur-send) var(--ease-spring) both, var(--cirrus-arrival-fade);
-}
-.message--self[data-entering='true'] .cirrus-bubble { animation: cirrus-frost-in var(--dur-send) var(--ease) both; }
-.message--peer[data-entering='true'] .cirrus-bubble {
-  transform-origin: bottom left;
-  animation: cirrus-frost-in var(--dur-enter) var(--ease) both, cirrus-rise var(--dur-panel) var(--ease) both, var(--cirrus-arrival-fade);
-}
-html:not([data-new-text='instant']):not([data-bubble-motion='pop']):not([data-bubble-motion='morph']):not([data-bubble-motion='rise']) .message--peer[data-entering='true'][data-long-reply='true'] .cirrus-bubble {
-  animation: cirrus-frost-in var(--dur-enter) var(--ease) both, cirrus-rise var(--dur-panel) var(--ease) both, cirrus-open var(--dur-send) var(--ease) both, var(--cirrus-arrival-fade);
-}
-
-.cirrus-leaving .cirrus-bubble {
-  animation: cirrus-melt var(--dur-enter) var(--ease-exit) both;
-}
-.message--peer[data-entering='true'] .message-meta { animation: cirrus-fade var(--dur-enter) var(--ease) both; }
-.cirrus-leaving .message-meta { animation: cirrus-fade var(--dur-exit) var(--ease-exit) reverse both; }
-
-.message[data-entering='true'][data-long-reply='true'] .cirrus-word {
-  animation: cirrus-word var(--dur-enter) var(--ease) both;
-  animation-delay: calc(160ms + var(--word) * 18ms);
 }
 
 .cirrus-exits { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
 .cirrus-exits .message-actions { visibility: hidden; }
 
-@keyframes cirrus-frost-in { from { --cirrus-frost: 0; } to { --cirrus-frost: 1; } }
-@keyframes cirrus-send {
-  from { transform: translate(var(--send-x, 0px), var(--send-y, 64px)) scale(.8); }
-  to { transform: none; }
+/* 粗指针（触屏）没有悬停：长按唤出的操作条改为贴在气泡上方、对齐气泡自身边缘的浮层。
+   right-full 的做法在 360px 窄屏会把整条推出视口，这里换成不会被裁切的锚点。 */
+@media (hover: none) {
+  /* 触摸设备上文字不参与拖选：长按的唯一含义是"这条消息"，复制走菜单里的「复制」。 */
+  .message .message-bubble,
+  .message .message-content { user-select: none; -webkit-user-select: none; }
+  .message .message-actions {
+    top: auto;
+    right: 0;
+    bottom: 100%;
+    left: auto;
+    margin-bottom: 4px;
+    padding-right: 0;
+  }
+  .message--peer .message-actions {
+    right: auto;
+    left: 0;
+    padding-left: 0;
+  }
 }
-@keyframes cirrus-rise { from { transform: translateY(40px) scale(.9); } to { transform: none; } }
+.cirrus-leaving .cirrus-bubble { animation: cirrus-melt var(--dur-enter) var(--ease-exit) both; }
+.cirrus-leaving .message-meta { animation: cirrus-fade var(--dur-exit) var(--ease-exit) reverse both; }
+.message--peer[data-entering='true'] .message-meta { animation: cirrus-fade var(--dur-enter) var(--ease) both; }
+
+/* 4 Bubble Curves: flight (default) / grow / rise / pop */
+html:not([data-chat-send='off']) .message--self[data-entering='true'] .cirrus-bubble-column {
+  transform-origin: 100% 100%;
+  animation: bubble-flight calc(380ms * var(--motion-scale)) var(--ease) both;
+}
+html:not([data-chat-send='off']) .message--peer[data-entering='true'] .cirrus-bubble {
+  transform-origin: 0% 100%;
+  animation: bubble-rise calc(320ms * var(--motion-scale)) var(--ease) both;
+}
+
+html:not([data-chat-send='off'])[data-bubble-motion='grow'] .message--self[data-entering='true'] .cirrus-bubble-column {
+  transform-origin: 100% 100%;
+  animation: bubble-grow calc(340ms * var(--motion-scale)) var(--ease) both;
+}
+html:not([data-chat-send='off'])[data-bubble-motion='grow'] .message--peer[data-entering='true'] .cirrus-bubble {
+  transform-origin: 0% 100%;
+  animation: bubble-grow calc(340ms * var(--motion-scale)) var(--ease) both;
+}
+
+html:not([data-chat-send='off'])[data-bubble-motion='rise'] .message--self[data-entering='true'] .cirrus-bubble-column,
+html:not([data-chat-send='off'])[data-bubble-motion='rise'] .message--peer[data-entering='true'] .cirrus-bubble {
+  animation: bubble-rise calc(320ms * var(--motion-scale)) var(--ease) both;
+}
+
+html:not([data-chat-send='off'])[data-bubble-motion='pop'] .message--self[data-entering='true'] .cirrus-bubble-column {
+  transform-origin: bottom right;
+  animation: bubble-pop calc(340ms * var(--motion-scale)) var(--spring-snappy) both;
+}
+html:not([data-chat-send='off'])[data-bubble-motion='pop'] .message--peer[data-entering='true'] .cirrus-bubble {
+  transform-origin: bottom left;
+  animation: bubble-pop calc(340ms * var(--motion-scale)) var(--spring-snappy) both;
+}
+
+/* Text fade-in without blur filters (keeps text sharp and avoids GPU compositing shifts) */
+.message[data-entering='true'] .message-content {
+  animation: text-fade var(--dur-stream-fade) var(--ease) both;
+}
+html[data-new-text='instant'] .message[data-entering='true'] .message-content,
+html[data-new-text='instant'] .message[data-entering='true'] .cirrus-word {
+  animation: none !important;
+}
+
+@keyframes bubble-flight {
+  0% { opacity: 0; transform: translate3d(var(--send-x, -36px), var(--send-y, 34px), 0) scale(0.58) rotate(-2.5deg); }
+  62% { opacity: 1; transform: translate3d(2px, -4px, 0) scale(1.03); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes bubble-grow {
+  0% { opacity: 0; transform: scale(0.18); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes bubble-rise {
+  0% { opacity: 0; transform: translate3d(0, 32px, 0); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes bubble-pop {
+  0% { opacity: 0; transform: scale(0.42); }
+  46% { opacity: 1; transform: scale(1.16); }
+  74% { opacity: 1; transform: scale(0.94); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes text-fade { from { opacity: 0.08; } to { opacity: 1; } }
+@keyframes char-reveal { from { opacity: 0; } to { opacity: 1; } }
 @keyframes cirrus-fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes cirrus-open { from { clip-path: inset(100% 100% 0 0 round var(--radius-bubble)); } to { clip-path: inset(0 round 0); } }
-@keyframes cirrus-word { from { opacity: 0; translate: 0 10px; } to { opacity: 1; translate: none; } }
 @keyframes cirrus-melt {
-  from { --cirrus-frost: 1; opacity: 1; }
-  55% { opacity: .85; }
-  to { --cirrus-frost: 0; opacity: 0; }
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.95); }
 }
 
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .surface-glass { background-color: var(--bg-elevated); backdrop-filter: none; }
-  .surface-chrome { background-color: var(--bg-sidebar); }
-  .cirrus-bubble { backdrop-filter: none; }
-  .cirrus-bubble::before { background: var(--cirrus-tint); }
+/* ==========================================================================
+   Real Bot Streaming Status Effects (Sweep / Colour Wash — Bot Only)
+   ========================================================================== */
+.fx-sweep, .fx-wash { position: relative; display: inline-block; }
+.fx-sweep .sweep-band {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--text);
+  -webkit-mask-image: linear-gradient(105deg, transparent 0%, #000 40% 60%, transparent 100%);
+  mask-image: linear-gradient(105deg, transparent 0%, #000 40% 60%, transparent 100%);
+  transform: translateX(-100%);
+  animation: sweep-window var(--period-sweep) cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.fx-sweep .sweep-glyphs {
+  display: block;
+  white-space: nowrap;
+  transform: translateX(100%);
+  animation: sweep-glyphs var(--period-sweep) cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.fx-sweep .sweep-glyphs[data-text]::after { content: attr(data-text); }
+@keyframes sweep-window { 0% { transform: translateX(-100%); } 65%, 100% { transform: translateX(100%); } }
+@keyframes sweep-glyphs { 0% { transform: translateX(100%); } 65%, 100% { transform: translateX(-100%); } }
+
+.fx-wash {
+  background-image: linear-gradient(90deg, var(--accent-text), var(--swatch-cobalt), var(--swatch-forest), var(--swatch-dusk), var(--accent-text));
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: wash-shift var(--period-wash-hue) linear infinite;
+}
+@keyframes wash-shift { 0% { background-position: 0% 50%; } 100% { background-position: 240% 50%; } }
+
+/* One-shot reply sheen on newly arriving human & bot replies */
+.message[data-reply-fx='sweep'] .cirrus-bubble::after,
+.message[data-reply-fx='wash'] .cirrus-bubble::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+}
+.message[data-reply-fx='sweep'] .cirrus-bubble { overflow: hidden; }
+.message[data-reply-fx='sweep'] .cirrus-bubble::after {
+  background: linear-gradient(108deg, transparent 22%, color-mix(in srgb, var(--text-on-accent) 44%, transparent) 48%, transparent 74%);
+  transform: translateX(-120%);
+  animation: reply-sweep-once 960ms var(--ease) both;
+}
+.message[data-reply-fx='wash'] .cirrus-bubble { overflow: hidden; }
+.message[data-reply-fx='wash'] .cirrus-bubble::after {
+  background: linear-gradient(95deg,
+    transparent 8%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 30%,
+    color-mix(in srgb, var(--swatch-cobalt) 24%, transparent) 52%,
+    color-mix(in srgb, var(--swatch-dusk) 24%, transparent) 72%,
+    transparent 92%);
+  background-size: 220% 100%;
+  animation: reply-wash-once 1200ms var(--ease) both;
+}
+@keyframes reply-sweep-once {
+  0% { opacity: 0.95; transform: translateX(-120%); }
+  85% { opacity: 0.85; transform: translateX(120%); }
+  100% { opacity: 0; transform: translateX(130%); }
+}
+@keyframes reply-wash-once {
+  0% { opacity: 0.95; background-position: 0% 50%; }
+  75% { opacity: 0.72; background-position: 100% 50%; }
+  100% { opacity: 0; background-position: 120% 50%; }
+}
+html[data-effects='off'] .message[data-reply-fx] .cirrus-bubble::after { display: none; }
+
+/* ==========================================================================
+   Interactive Live Motion Preview Cards (Settings -> Motion)
+   ========================================================================== */
+.preview-card {
+  appearance: none;
+  border: 0;
+  corner-shape: squircle;
+  border-radius: 16px;
+  background: var(--bg-well);
+  color: var(--text);
+  padding: 12px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  min-height: 76px;
+  text-align: center;
+  transition: background var(--dur-hover) ease, box-shadow var(--dur-hover) ease, transform var(--dur-hover) var(--ease);
+}
+.preview-card:hover { background: var(--accent-soft); }
+.preview-card[aria-checked='true'],
+.preview-card[data-active='true'] {
+  background: var(--bg-card);
+  box-shadow: 0 0 0 2px var(--accent), var(--card-shadow);
+}
+.preview-card-label { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.preview-card[aria-checked='true'] .preview-card-label,
+.preview-card[data-active='true'] .preview-card-label { color: var(--accent-text); }
+
+.preview-caret-sample { position: relative; display: inline-block; font-size: 13px; line-height: 22px; white-space: nowrap; color: var(--text); }
+.preview-caret-text { padding-left: 5px; }
+.preview-caret-piece { visibility: hidden; }
+.preview-caret-piece[data-in='true'] { visibility: visible; }
+.preview-caret-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 4px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 42%, transparent);
+  transform: translateX(var(--preview-caret-x, 0px));
+  animation: preview-caret-blink 1060ms step-end infinite;
+}
+.preview-caret-bar[data-typing='true'] { animation: none; opacity: 1; }
+.preview-caret-bar[data-mode='glide-crisp'] { transition: transform 110ms var(--ease); }
+.preview-caret-bar[data-mode='glide-smooth'] { transition: transform 270ms var(--ease); }
+.preview-caret-bar[data-mode='jump'] { transition: none; }
+@keyframes preview-caret-blink { 50% { opacity: 0; } }
+
+.preview-reveal-sample { display: block; font-size: 13px; line-height: 22px; white-space: nowrap; color: var(--text); }
+.preview-reveal-piece { opacity: 0; display: inline-block; }
+.preview-card[data-fade='false'] .preview-reveal-piece[data-in='true'] { opacity: 1; }
+.preview-card[data-fade='true'] .preview-reveal-piece[data-in='true'] { opacity: 1; animation: char-reveal var(--dur-stream-fade) var(--ease) both; }
+
+.preview-enter-sample {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 5px;
+  width: 100%;
+  height: 70px;
+  overflow: hidden;
+  padding: 2px 4px;
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.preview-enter-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.preview-enter-bubble {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 9px;
+  border-radius: 11px;
+  corner-shape: squircle;
+  background: var(--lg-bubble-out-bg);
+  color: var(--text);
+  transform-origin: 100% 100%;
+}
+.preview-enter-bubble--prior {
+  opacity: 0.45;
+  font-size: 10.5px;
+}
+.preview-enter-dock {
+  display: block;
+  width: 72%;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.preview-card[data-enter='flight'] .preview-enter-bubble:not([data-standing='true']) { animation: bubble-flight 520ms var(--ease) both; }
+.preview-card[data-enter='grow'] .preview-enter-bubble:not([data-standing='true']) { animation: bubble-grow 480ms var(--ease) both; }
+.preview-card[data-enter='rise'] .preview-enter-bubble:not([data-standing='true']) { animation: bubble-rise 480ms var(--ease) both; }
+.preview-card[data-enter='pop'] .preview-enter-bubble:not([data-standing='true']) { animation: bubble-pop 560ms var(--spring-snappy) both; }
+html[data-chat-send='off'] .preview-enter-bubble { animation: none !important; }
+
+/* Live Appearance Stage (Theme + Card + Frost + Font Size + Bubble Radius + Timestamp) */
+.appearance-preview-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  corner-shape: squircle;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(120px circle at 18% 22%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 72%),
+    radial-gradient(140px circle at 84% 26%, color-mix(in srgb, var(--swatch-cobalt) 26%, transparent), transparent 74%),
+    radial-gradient(120px circle at 52% 96%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 76%);
+  box-shadow: var(--card-shadow);
 }
 
-/* 性能档位关闭特效时，过渡与动画直接到达终态。 */
-html[data-effects='off'] *, html[data-effects='off'] *::before, html[data-effects='off'] *::after {
-  animation: none !important; transition: none !important;
+/* Graceful degradation when backdrop-filter is unsupported */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .surface-glass,
+  .lg-elevated {
+    background-color: var(--bg-elevated);
+    background-image: none;
+  }
+}
+
+/* Solid glass: high contrast always; otherwise <html data-glass="off">, which App resolves from the
+   毛玻璃 setting (跟随系统 follows Windows transparency effects and the effects gate, 始终开启 keeps
+   the glass). Before App writes it, the first frame follows Windows. */
+@media (prefers-contrast: more) {
+  .surface-glass,
+  .lg-elevated {
+    background-color: var(--bg-elevated);
+    background-image: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html:not([data-glass]) .surface-glass,
+  html:not([data-glass]) .lg-elevated {
+    background-color: var(--bg-elevated);
+    background-image: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+html[data-glass='off'] .surface-glass,
+html[data-glass='off'] .lg-elevated {
+  background-color: var(--bg-elevated);
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html[data-effects='off'] *,
+html[data-effects='off'] *::before,
+html[data-effects='off'] *::after {
+  animation: none !important;
+  transition: none !important;
 }
 html[data-effects='off'] {
   --press-scale: 1;
   --press-icon-scale: 1;
+  --glass-press-scale: 1;
   --dur-press: 0ms;
   --dur-press-release: 0ms;
 }
-html[data-effects='off'] .surface-glass { background-color: var(--bg-elevated); backdrop-filter: none; }
+html[data-effects='off'] .preview-caret-piece { visibility: visible; }
+html[data-effects='off'] .preview-caret-bar { left: auto; right: 0; transform: none; animation: none; opacity: 1; }
+html[data-effects='off'] .preview-reveal-piece { opacity: 1; }
+html[data-effects='off'] .fx-sweep .sweep-band { display: none; }
+html[data-effects='off'] .fx-wash {
+  background-image: none;
+  color: var(--accent-text);
+  -webkit-text-fill-color: var(--accent-text);
+}
+
+html[data-scroll-motion='jump'] .cirrus-history,
+html[data-effects='off'] .cirrus-history { scroll-behavior: auto; }
+
+/* 首帧兜底：data-effects 由 App 在挂载后写入，在那之前的首屏若系统要求减弱动态，
+   :not([data-effects]) 让第一帧就是静态的，不依赖 JS 与设置读取的时序。
+   用户显式选择「始终开启」后属性变为 on，本块立即失效。 */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-effects]) *,
+  html:not([data-effects]) *::before,
+  html:not([data-effects]) *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  html:not([data-effects]) {
+    --press-scale: 1;
+    --press-icon-scale: 1;
+    --glass-press-scale: 1;
+    --dur-press: 0ms;
+    --dur-press-release: 0ms;
+  }
+  html:not([data-effects]) .fx-sweep .sweep-band { display: none; }
+  html:not([data-effects]) .fx-wash {
+    background-image: none;
+    color: var(--accent-text);
+    -webkit-text-fill-color: var(--accent-text);
+  }
+  html:not([data-effects]) .preview-caret-bar { animation: none; opacity: 1; }
+  html:not([data-effects]) .preview-caret-piece,
+  html:not([data-effects]) .preview-reveal-piece { visibility: visible; opacity: 1; }
+}
+
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 @keyframes join-code-shake {
@@ -461,138 +999,9 @@ html[data-effects='off'] .surface-glass { background-color: var(--bg-elevated); 
 }
 .join-code-input[data-shake='true'] { animation: join-code-shake 0.35s ease-in-out; }
 
-/* 切换主题时 300ms 颜色交叉淡化（首次绘制不触发） */
+/* 切换主题时 260ms 颜色交叉淡化（首次绘制不触发） */
 html.theme-transition:not([data-effects='off']) *,
 html.theme-transition:not([data-effects='off']) *::before,
 html.theme-transition:not([data-effects='off']) *::after {
   transition: background-color var(--dur-panel) var(--ease), color var(--dur-panel) var(--ease), border-color var(--dur-panel) var(--ease), fill var(--dur-panel) var(--ease) !important;
-}
-/* ── Claude 皮肤覆盖（dsh-claude-style 移植）────────────────────────────
-   纯色画布、无玻璃/噪点/天空图；对方消息不套气泡，自己消息为中性色块；
-   分隔线 0.5px，焦点环用中性色。 */
-.app-atmosphere { background: var(--bg); }
-
-.cirrus-sky { display: none; }
-
-.cirrus-bubble {
-  padding: 8px 12px;
-  border-radius: var(--radius-bubble);
-  backdrop-filter: none;
-}
-
-.cirrus-bubble::before { background: var(--cirrus-tint); }
-
-.message--peer .cirrus-bubble {
-  --cirrus-tint: transparent;
-  padding: 0;
-  border-radius: 0;
-}
-
-.message--self .cirrus-bubble { --cirrus-tint: var(--bubble-out); }
-
-/* Divider hairlines: 0.5px on the sides the element's own border utility draws. In the utilities
-   layer with one class of specificity, so variants such as first:border-t-0 still win. */
-@layer utilities {
-  .border:where(.border-divider) { border-width: 0.5px; }
-  .border-x:where(.border-divider) { border-left-width: 0.5px; border-right-width: 0.5px; }
-  .border-y:where(.border-divider) { border-top-width: 0.5px; border-bottom-width: 0.5px; }
-  .border-t:where(.border-divider) { border-top-width: 0.5px; }
-  .border-r:where(.border-divider) { border-right-width: 0.5px; }
-  .border-b:where(.border-divider) { border-bottom-width: 0.5px; }
-  .border-l:where(.border-divider) { border-left-width: 0.5px; }
-}
-
-:where(button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [tabindex]):focus-visible {
-  outline-color: var(--text-3);
-  outline-width: 2px;
-  outline-offset: 2px;
-}
-
-/* 动效偏好（设置 → 外观 → 动效） */
-html[data-new-text='instant'] .message[data-entering='true'] {
-  --cirrus-arrival-fade: none;
-}
-html[data-new-text='instant'] .message[data-entering='true'] .cirrus-word,
-html[data-new-text='instant'] .message[data-entering='true'] .message-content {
-  animation: none !important;
-}
-
-.message[data-entering='true'] .message-content {
-  animation: cirrus-text-in calc(720ms * var(--motion-scale)) var(--ease) calc(120ms * var(--motion-scale)) both;
-}
-
-@keyframes cirrus-text-in {
-  from { opacity: 0; filter: blur(6px); transform: translateY(8px); }
-  60% { filter: blur(0); }
-  to { opacity: 1; filter: blur(0); transform: none; }
-}
-
-/* 气泡入场：pop（原地弹出）/ morph（输入框变气泡）/ rise（轻微上浮）/ fly（默认，从下方飞上来，见上方 cirrus-send） */
-html[data-bubble-motion='pop'] .message--self[data-entering='true'] .cirrus-bubble-column {
-  transform-origin: bottom right;
-  animation: cirrus-pop calc(460ms * var(--motion-scale)) cubic-bezier(.3, 1.9, .5, 1) both,
-    cirrus-pop-fade calc(160ms * var(--motion-scale)) linear both;
-}
-html[data-bubble-motion='pop'] .message--peer[data-entering='true'] .cirrus-bubble {
-  transform-origin: bottom left;
-  animation: cirrus-pop calc(460ms * var(--motion-scale)) cubic-bezier(.3, 1.9, .5, 1) both,
-    cirrus-pop-fade calc(160ms * var(--motion-scale)) linear both;
-}
-
-html[data-bubble-motion='rise'] .message--self[data-entering='true'] .cirrus-bubble-column {
-  transform-origin: bottom right;
-  animation: cirrus-rise-soft calc(380ms * var(--motion-scale)) cubic-bezier(.16, 1, .3, 1) both;
-}
-html[data-bubble-motion='rise'] .message--peer[data-entering='true'] .cirrus-bubble {
-  transform-origin: bottom left;
-  animation: cirrus-rise-soft calc(380ms * var(--motion-scale)) cubic-bezier(.16, 1, .3, 1) both;
-}
-
-/* morph：整列从输入框的位置和大小出发（--send-x/--send-y 由 MessageList 量好），780ms 收到气泡处。 */
-html[data-bubble-motion='morph'] .message--self[data-entering='true'] .cirrus-bubble-column {
-  transform-origin: bottom right;
-  animation: cirrus-morph calc(780ms * var(--motion-scale)) cubic-bezier(.2, .9, .2, 1) both;
-}
-html[data-bubble-motion='morph'] .message--self[data-entering='true'] .message-content {
-  animation: cirrus-text-in calc(480ms * var(--motion-scale)) var(--ease) calc(300ms * var(--motion-scale)) both;
-}
-html[data-bubble-motion='morph'] .message--peer[data-entering='true'] .cirrus-bubble {
-  transform-origin: bottom left;
-  animation: cirrus-rise-soft calc(380ms * var(--motion-scale)) cubic-bezier(.16, 1, .3, 1) both;
-}
-
-@keyframes cirrus-pop {
-  from { transform: scale(.05); }
-  to { transform: none; }
-}
-@keyframes cirrus-pop-fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes cirrus-rise-soft {
-  from { transform: translateY(12px) scale(.7); opacity: 0; }
-  to { transform: none; opacity: 1; }
-}
-@keyframes cirrus-morph {
-  from { transform: translate(var(--send-x, 0px), var(--send-y, 64px)) scale(.7, .5); opacity: .5; }
-  to { transform: none; opacity: 1; }
-}
-
-html[data-scroll-motion='jump'] .cirrus-history,
-html[data-effects='off'] .cirrus-history { scroll-behavior: auto; }
-
-/* 统一由应用内解析后的 html[data-effects='off'] 控制减弱动效：
-   移除空间位移、缩放与入场动画并干净直达终态，避免使用裸 @media (prefers-reduced-motion: reduce)
-   加 0.01ms !important 锁死用户在设置页手动开启「始终开启」。 */
-html[data-effects='off'] .view-enter,
-html[data-effects='off'] .menu-surface[data-state='open'],
-html[data-effects='off'] .menu-surface[data-state='closed'],
-html[data-effects='off'] .message[data-entering='true'] .cirrus-bubble,
-html[data-effects='off'] .message[data-entering='true'] .message-content,
-html[data-effects='off'] .message[data-entering='true'] .cirrus-word {
-  animation: none;
-}
-html[data-effects='off'] .conversation-filter::before,
-html[data-effects='off'] .chat-search-field,
-html[data-effects='off'] .chat-search-toggle > svg,
-html[data-effects='off'] .input-motion-overlay[data-caret='true'] .input-motion-caret,
-html[data-effects='off'] .cirrus-bubble {
-  transition: none;
 }

@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { ShieldCheck } from 'lucide-react';
 
 import type { ConnectionApprovalRequest } from '../../bridge/types';
 import { cn } from '../../lib/cn';
-import { ease } from '../../lib/motion';
 import { Avatar } from '../ui/avatar';
 import { Button } from '../ui/button';
 import { Dialog } from '../ui/dialog';
@@ -65,15 +63,13 @@ export function ApprovalDialog({ open, onOpenChange, requests, onResolve, now = 
         <EmptyState icon={<ShieldCheck />} title="没有待确认的连接" description="有成员申请加入时会在这里提醒你。" />
       ) : (
         <ul className="flex flex-col gap-3">
-          <AnimatePresence initial={false}>
             {visible.map((request) => {
               const deadline = deadlines.get(request.id) ?? 0;
               const remaining = Math.max(0, deadline - clock);
               const expired = remaining === 0;
               return (
-                <motion.li key={request.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: expired ? 0.5 : 1, y: 0 }} exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease }}
-                  className={cn('connection-approval-item rounded-[10px] border border-divider bg-sidebar p-3.5', expired && 'grayscale')}>
+                <li key={request.id}
+                  className={cn('approval-item connection-approval-item rounded-[10px] border border-divider bg-sidebar p-3.5', expired && 'grayscale opacity-50')}>
                   <div className="flex items-center gap-3">
                     <Avatar name={request.displayName} seed={request.userCode} size={36} ringClass="ring-sidebar" />
                     <div className="flex min-w-0 flex-1 flex-col">
@@ -89,10 +85,9 @@ export function ApprovalDialog({ open, onOpenChange, requests, onResolve, now = 
                     <Button variant="danger-outline" size="sm" disabled={expired} onClick={() => onResolve(request, false)}>拒绝</Button>
                     <Button variant="primary" size="sm" disabled={expired} onClick={() => onResolve(request, true)}>允许连接</Button>
                   </div>
-                </motion.li>
+                </li>
               );
             })}
-          </AnimatePresence>
         </ul>
       )}
     </Dialog>

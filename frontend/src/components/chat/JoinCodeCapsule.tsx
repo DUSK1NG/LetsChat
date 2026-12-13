@@ -41,7 +41,7 @@ export function JoinCodeCapsule({ bridge, join, onShowQr }: JoinCodeCapsuleProps
 
   return (
     <div className="join-code-capsule flex shrink-0 items-center gap-1 rounded-full border-[0.5px] border-divider bg-input py-0.5 pl-3 pr-1">
-      <span aria-label="当前入房码" className={cn('tabular-nums text-[17px] font-semibold tracking-[0.18em]', join.open && !expired ? 'text-ink' : 'text-ink-3')}>{join.code}</span>
+      <span aria-label="当前入房码" className={cn('tabular-nums text-[17px] font-semibold tracking-[0.2em]', join.open && !expired ? 'text-ink' : 'text-ink-3')}>{join.code}</span>
       {join.open
         ? (expired
           ? <span className="px-1.5 text-small text-warning">已过期</span>

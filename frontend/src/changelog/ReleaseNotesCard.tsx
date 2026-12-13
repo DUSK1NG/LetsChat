@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react';
-import { motion } from 'framer-motion';
 import { Check, Plus, SlidersHorizontal } from 'lucide-react';
 
 import { LChatMark } from '../components/brand/LChatBrand';
 import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
-import { ease, useEffectsDisabled } from '../lib/motion';
+import { useEffectsDisabled } from '../lib/motion';
 import { currentRelease, type ReleaseNotes, type ReleaseSectionKind } from './releaseNotes';
 
 const sectionIcons: Record<ReleaseSectionKind, ReactNode> = {
@@ -38,12 +37,12 @@ export function ReleaseNotesCard({ open = true, notes = currentRelease, onClose 
               {section.items.map((item) => {
                 const itemDelay = reduced ? 0 : 0.12 + 0.03 * index++;
                 return (
-                  <motion.li key={item.title} data-release-item
-                    initial={reduced ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
-                    transition={reduced ? { duration: 0 } : { duration: 0.2, ease, delay: itemDelay }} className="flex flex-col">
+                  <li key={item.title} data-release-item
+                    className={reduced ? 'flex flex-col' : 'stagger-item flex flex-col'}
+                    style={reduced ? undefined : { animationDelay: `${itemDelay}s` }}>
                     <strong className="text-body font-medium text-ink">{item.title}</strong>
                     <span className="text-small text-ink-2">{item.detail}</span>
-                  </motion.li>
+                  </li>
                 );
               })}
             </ul>

@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { motion, useAnimationControls } from 'framer-motion';
 import { ArrowLeft, Bot, CheckCircle2, CircleOff, Lock, MoreVertical, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Users, X } from 'lucide-react';
 
 import type { BridgeState, ChatBridgeClient } from '../../bridge/types';
@@ -7,6 +6,7 @@ import { Avatar } from '../ui/avatar';
 import { IconButton } from '../ui/icon-button';
 import { DropdownMenu, type MenuItem } from '../ui/menu';
 import { cn } from '../../lib/cn';
+import { useGlassRefraction } from '../../lib/glassRefraction';
 import { JoinCodeCapsule } from './JoinCodeCapsule';
 
 type ChatHeaderProps = {
@@ -65,6 +65,7 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
   const searchRef = useRef<HTMLInputElement>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const wasSearchOpen = useRef(searchOpen);
+  const headerRef = useGlassRefraction({ radius: 20, depth: 14, strength: 10, frost: true });
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
@@ -84,7 +85,7 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
   ];
 
   return (
-    <header className="chat-header surface-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-divider px-3">
+    <header ref={headerRef} className="chat-header surface-glass mx-3 mt-2.5 flex h-[54px] shrink-0 items-center gap-2 rounded-[20px] px-3">
       {onBack && <IconButton label="返回会话列表" onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></IconButton>}
       {conversation && (
         <button type="button" aria-label="会话信息" aria-expanded={infoOpen} onClick={onToggleInfo}
@@ -167,17 +168,18 @@ export function ChatHeader({ state, infoOpen, onToggleInfo, canManage = false, o
 
 /** Red count badge that bounces once when the count goes up (spec §4). */
 function ApprovalBadge({ count }: { count: number }) {
-  const controls = useAnimationControls();
   const [last, setLast] = useState(count);
+  // Re-keying remounts the badge, which restarts the CSS bump without an animation controller.
+  const [bump, setBump] = useState(0);
   useEffect(() => {
-    if (count > last) void controls.start({ scale: [1, 1.35, 0.92, 1], transition: { duration: 0.45, ease: [0.2, 0.8, 0.2, 1] } });
+    if (count > last) setBump((value) => value + 1);
     setLast(count);
-  }, [count, last, controls]);
+  }, [count, last]);
   if (count <= 0) return null;
   return (
-    <motion.span animate={controls} aria-hidden="true"
-      className={cn('num absolute -right-1 -top-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-danger-strong px-1 text-small font-medium leading-none text-on-accent ring-2 ring-sidebar')}>
+    <span key={bump} aria-hidden="true"
+      className={cn('approval-badge num absolute -right-1 -top-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-danger-strong px-1 text-small font-medium leading-none text-on-accent ring-2 ring-sidebar')}>
       {count > 99 ? '99+' : count}
-    </motion.span>
+    </span>
   );
 }

@@ -1884,10 +1884,11 @@ mod tests {
         fs::create_dir_all(&root)?;
         let db = root.join("chat.db");
         let online = setup_accounts(&db, OnlineLimits::default())?;
+        let created_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         online.store.0.execute(
             "INSERT INTO chat_messages(message_id,kind,conversation_key,sender_username,sender_code,target_code,content,created_at,storage_counted)
-             VALUES ('legacy','private','alice:bobby','alice','alice','bobby','12345','2026-11-28T00:00:00Z',0)",
-            [],
+             VALUES ('legacy','private','alice:bobby','alice','alice','bobby','12345',?1,0)",
+            [created_at],
         )?;
         let state = Mutex::new(online);
         let stats = cleanup_maintenance(&db, &state)?;

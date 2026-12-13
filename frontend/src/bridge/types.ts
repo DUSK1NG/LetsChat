@@ -15,6 +15,8 @@ export type GroupSummary = {
   ownerUserCode: string;
   invitedByUserCode: string;
   mls?: boolean;
+  /** The conversation's last message as one short line (`我：…`, `[图片]`); absent until known. */
+  lastMessagePreview?: string;
 };
 
 export type OnlineProfile = { displayName: string; userCode: string; bio?: string; role: string; friendship: string };
@@ -38,6 +40,8 @@ export type RoomSummary = {
   canManage?: boolean;
   passwordRequired?: boolean;
   mls?: boolean;
+  /** See GroupSummary.lastMessagePreview. */
+  lastMessagePreview?: string;
 };
 
 export type DirectMessageSummary = {
@@ -49,6 +53,8 @@ export type DirectMessageSummary = {
   selfDevice?: boolean;
   isBot?: boolean;
   botType?: string;
+  /** See GroupSummary.lastMessagePreview. */
+  lastMessagePreview?: string;
 };
 
 export type MessageAttachment = {

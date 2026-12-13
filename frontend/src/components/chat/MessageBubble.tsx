@@ -4,6 +4,9 @@ import { AlertCircle, Check, Clock3, Copy, CornerUpLeft, EyeOff, MoreHorizontal,
 import type { BridgeCommand, ChatBridgeClient, MessageItem as MessageItemData } from '../../bridge/types';
 import { createCommand } from '../../bridge/chatBridge';
 import { cn } from '../../lib/cn';
+import { useAppSettings } from '../../state/appSettings';
+import { useHoverIntent } from '../../hooks/useHoverIntent';
+import { useLongPress } from '../../hooks/useLongPress';
 import { Avatar } from '../ui/avatar';
 import { Dialog } from '../ui/dialog';
 import { ContextMenu, DropdownMenu, type MenuItem } from '../ui/menu';
@@ -38,6 +41,10 @@ export type MessageBubbleProps = {
 
 const COMMAND_TIMEOUT_MS = 15_000;
 const HOVER_COYOTE_MS = 150;
+/** Hover intent: a pointer just passing over a bubble must not flash its action bar. */
+const HOVER_ENTER_MS = 110;
+/** Touch reveal: a finger held long enough to mean "this one", short enough to beat text selection. */
+const TOUCH_HOLD_MS = 380;
 const QUICK_REACTIONS = ['👍', '❤️', '😂'] as const;
 
 const deliveryCopy: Record<NonNullable<MessageItemData['deliveryState']>, string> = {
@@ -101,35 +108,38 @@ export const MessageBubble = memo(function MessageBubble({
   message, bridge, grouped = false, tail = true, isGroupChat = true, onQuote, onCopy, onLocalDelete, onRecall, onJumpToQuote, onRetryInterrupted,
   canRecall = false, showTime = true, animateEntry = false, highlighted = false
 }: MessageBubbleProps) {
+  const { statusMotion } = useAppSettings();
   const [feedback, setFeedback] = useState<Feedback>({ status: 'idle', message: '' });
   const [reactions, setReactions] = useState<string[]>([]);
-  const [actionsHovered, setActionsHovered] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const { hovering: actionsHovered, bind: hoverBind } = useHoverIntent({ enterDelayMs: HOVER_ENTER_MS, leaveDelayMs: HOVER_COYOTE_MS });
+  /** Coarse pointers have no hover, so a still finger is the only way to ask for the action bar. */
+  const [touchPeek, setTouchPeek] = useState(false);
+  const { bind: pressBind } = useLongPress({
+    delayMs: TOUCH_HOLD_MS,
+    // On coarse pointers app.css turns message text non-selectable, so the hold cannot be
+    // ambiguous: it always means "this message", and copying stays on the 复制 menu item.
+    onLongPress: () => setTouchPeek(true)
+  });
+  useEffect(() => {
+    if (!touchPeek) return undefined;
+    const close = (event: Event) => {
+      const target = event.target;
+      // Tapping the bar itself or a newly opened menu must not dismiss what it just opened.
+      if (target instanceof Element && target.closest('[data-actions-visible="true"]')) return;
+      setTouchPeek(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [touchPeek]);
   const pendingRef = useRef<string | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const timeoutRef = useRef<number | null>(null);
-  const leaveTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     unsubscribeRef.current?.();
     if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
-    if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
   }, []);
-
-  const enterActions = () => {
-    if (leaveTimerRef.current !== null) {
-      window.clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-    setActionsHovered(true);
-  };
-  const leaveActions = () => {
-    if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current);
-    leaveTimerRef.current = window.setTimeout(() => {
-      leaveTimerRef.current = null;
-      setActionsHovered(false);
-    }, HOVER_COYOTE_MS);
-  };
-  const actionsVisible = actionsHovered || moreOpen;
+  const actionsVisible = actionsHovered || moreOpen || touchPeek;
 
   const self = message.selfMessage;
   const toggleReaction = (emoji: string) => {
@@ -217,6 +227,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <article data-testid={`message-${message.messageId}`} data-entering={animateEntry ? 'true' : undefined}
+      data-reply-fx={!self && animateEntry ? statusMotion : undefined}
       data-group={group} data-long-reply={longReply || undefined}
       className={cn('message relative flex w-full select-none items-end gap-2',
         self ? 'message--self justify-end' : 'message--peer justify-start',
@@ -239,7 +250,10 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         )}
         <div className={cn('group/bubble relative min-w-0 max-w-full', actionsVisible && 'z-20')}
-          onPointerEnter={enterActions} onPointerLeave={leaveActions}>
+          {...hoverBind}
+          {...pressBind}
+          onPointerLeave={(event) => { hoverBind.onPointerLeave(event); pressBind.onPointerLeave(); }}
+          onPointerCancel={() => { hoverBind.onPointerCancel(); pressBind.onPointerCancel(); }}>
           <ContextMenu items={menu}>
             {(() => {
               const bubbleNode = hasBubbleContent ? (
@@ -250,7 +264,7 @@ export const MessageBubble = memo(function MessageBubble({
                   {message.imageSize && <OnlineImage message={message} bridge={bridge} />}
                   {message.reasoningContent && (
                     <details data-testid={`message-reasoning-${message.messageId}`}
-                      className="mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
+                      className="message-reasoning mb-2 rounded-md border border-divider bg-surface/60 px-2.5 py-1.5 text-small text-ink-2">
                       <summary className="cursor-pointer select-none font-medium text-ink-2">思考过程</summary>
                       <p className="mt-1 whitespace-pre-wrap break-words">{message.reasoningContent}</p>
                     </details>
@@ -271,7 +285,16 @@ export const MessageBubble = memo(function MessageBubble({
                   )}
                   {message.streamState === 'streaming' && (
                     <div data-testid={`message-streaming-${message.messageId}`} className="mt-2 flex items-center justify-between gap-2 border-t border-divider pt-1.5 text-small text-ink-2">
-                      <span>正在生成…</span>
+                      {statusMotion === 'wash' ? (
+                        <span className="fx-wash font-medium">正在生成…</span>
+                      ) : (
+                        <span className="fx-sweep font-medium">
+                          正在生成…
+                          <span className="sweep-band" aria-hidden="true">
+                            <span className="sweep-glyphs" data-text="正在生成…" />
+                          </span>
+                        </span>
+                      )}
                       <button type="button" disabled={busy}
                         onClick={() => run('bot.streamCancel', '停止生成', { messageId: message.messageId })}
                         className="press inline-flex cursor-pointer items-center gap-1 rounded-sm border border-divider bg-surface px-2 py-0.5 text-small font-medium text-ink hover:bg-hover disabled:opacity-50">
@@ -343,7 +366,7 @@ export const MessageBubble = memo(function MessageBubble({
             })()}
           </ContextMenu>
           <MessageActions id={message.messageId} self={self} visible={actionsVisible}
-            onPointerEnter={enterActions} onPointerLeave={leaveActions} onMenuOpenChange={setMoreOpen}
+            onMenuOpenChange={setMoreOpen}
             onReply={reply} onCopy={copy}
             onRecall={canRecall ? recall : undefined} recallDisabled={busy}
             reactions={reactions} onReact={toggleReaction} menu={menu.slice(2)} />
@@ -465,10 +488,11 @@ function DeliveryMark({ state, onRetry }: { state: NonNullable<MessageItemData['
   );
 }
 
-/** Hover bar outside the bubble (spec §6). Uses 150ms coyote time + pointer bridge to prevent accidental dismissal. */
-function MessageActions({ id, self, visible, onPointerEnter, onPointerLeave, onMenuOpenChange, onReply, onCopy, onRecall, recallDisabled, reactions, onReact, menu }: {
+/** Hover bar outside the bubble (spec §6). Visibility comes from hover intent (110ms in, 150ms coyote out);
+ *  the bar sits inside the same pointer group as the bubble, so crossing the gap never dismisses it. */
+function MessageActions({ id, self, visible, onMenuOpenChange, onReply, onCopy, onRecall, recallDisabled, reactions, onReact, menu }: {
   id: string; self: boolean; visible: boolean;
-  onPointerEnter: () => void; onPointerLeave: () => void; onMenuOpenChange: (open: boolean) => void;
+  onMenuOpenChange: (open: boolean) => void;
   onReply: () => void; onCopy: () => void;
   onRecall?: () => void; recallDisabled?: boolean;
   reactions: string[]; onReact: (emoji: string) => void;
@@ -477,11 +501,11 @@ function MessageActions({ id, self, visible, onPointerEnter, onPointerLeave, onM
   const button = 'press inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-ink-2 hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50';
   return (
     <div aria-label={`actions-${id}`} data-actions-visible={visible ? 'true' : 'false'}
-      onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}
       className={cn('message-actions absolute -top-1 z-20 py-1',
         'transition-opacity duration-[var(--dur-hover)] focus-within:opacity-100 focus-within:pointer-events-auto',
-        visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none group-hover/bubble:opacity-100 group-hover/bubble:pointer-events-auto',
-        '[@media(hover:none)]:hidden',
+        visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
+        // Coarse pointers reveal this bar by holding a finger still (useLongPress), so it is no
+        // longer hidden outright; app.css re-anchors it above the bubble to keep it on screen.
         self ? 'right-full pr-2' : 'left-full pl-2')}>
       <div className="flex items-center gap-0.5 rounded-full bg-elevated p-1 shadow-float">
         {QUICK_REACTIONS.map((emoji) => (
@@ -520,4 +544,3 @@ function areEqual(previous: MessageBubbleProps, next: MessageBubbleProps) {
     && a.deliveryState === b.deliveryState && a.attachment === b.attachment && a.imageSize === b.imageSize && a.imagePeer === b.imagePeer && a.imageGroup === b.imageGroup
     && a.reasoningContent === b.reasoningContent && a.streamState === b.streamState && a.ephemeral === b.ephemeral && a.confirmCard === b.confirmCard;
 }
-

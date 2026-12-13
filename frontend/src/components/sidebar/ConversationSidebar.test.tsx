@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeBridge } from '../../bridge/chatBridge';
 import type { BridgeState } from '../../bridge/types';
 import { TooltipProvider } from '../ui/tooltip';
+import { rememberLastMessage, resetMessageScent } from '../../lib/lastMessageScent';
 import { ConversationSidebar } from './ConversationSidebar';
 import { buildEntries, formatUnread } from './conversations';
 import type { ConversationFilter } from './conversations';
@@ -204,5 +205,30 @@ describe('ConversationSidebar', () => {
     cleanup();
     renderSidebar({ ...sidebarState, edition: 'lan', rooms: [], directMessages: [] });
     expect(screen.getByText('LetsChat')).toBeInTheDocument();
+  });
+
+  it('puts the last line of a conversation under its name as information scent', () => {
+    rememberLastMessage('room:lobby', 'Bob：晚点聊');
+    renderSidebar();
+
+    const lobby = screen.getByRole('button', { name: 'room-lobby' });
+    expect(within(lobby).getByText('Bob：晚点聊')).toBeInTheDocument();
+    // 人数没有丢，只是让位给了更有用的一行
+    expect(within(lobby).queryByText('2 人')).toBeNull();
+    expect(within(lobby).getByText('Bob：晚点聊').closest('[title]')?.getAttribute('title')).toBe('2 人');
+    // 没有气味的会话保持原来那行
+    expect(within(screen.getByRole('button', { name: 'room-study' })).getByText('4 人')).toBeInTheDocument();
+    resetMessageScent();
+  });
+
+  it('shows the last message the bridge publishes, so a conversation not opened this session still has one', () => {
+    renderSidebar({
+      ...sidebarState,
+      directMessages: [{ displayName: 'Bob', userCode: 'B002', unreadCount: 1, lastMessagePreview: '明天见' }]
+    }, { filter: 'direct' });
+
+    const bob = screen.getByRole('button', { name: 'direct-bob' });
+    expect(within(bob).getByText('明天见')).toBeInTheDocument();
+    expect(within(bob).getByText('明天见').closest('[title]')?.getAttribute('title')).toBe('#B002');
   });
 });

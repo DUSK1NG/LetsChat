@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: './src/test-setup.ts',
-    css: false
+    // Only `?raw` text imports get through, for tests that check a rule in the stylesheet itself.
+    css: { include: [/\.css\?raw$/] }
   }
 });

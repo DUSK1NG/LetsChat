@@ -1,10 +1,10 @@
-import { AnimatePresence, motion } from 'framer-motion';
 import type { ReactNode } from 'react';
 import { MessageSquare, Settings2, SlidersHorizontal, X } from 'lucide-react';
 
 import type { BridgeState, MemberSummary } from '../../bridge/types';
 import { cn } from '../../lib/cn';
-import { duration, ease, easeExit, scaled } from '../../lib/motion';
+import { presenceExitMs } from '../../lib/motion';
+import { usePresence } from '../../lib/presence';
 import { Avatar } from '../ui/avatar';
 import { Button } from '../ui/button';
 import { IconButton } from '../ui/icon-button';
@@ -32,22 +32,17 @@ export function InfoPanel({ state, open, overlay, onClose, onStartDirect, onView
   const online = state.members.filter((member) => member.online).length;
   const local = state.identity.userCode;
   const sorted = [...state.members].sort((a, b) => Number(b.online) - Number(a.online) || Number(b.admin) - Number(a.admin) || a.displayName.localeCompare(b.displayName));
+  const presence = usePresence(open, presenceExitMs());
+  if (!presence.mounted) return null;
 
   return (
-    <AnimatePresence initial={false}>
-      {open && (
         <>
           {overlay && (
-            <motion.div key="scrim" className="absolute inset-0 z-30 bg-overlay" onClick={onClose}
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-              exit={{ opacity: 0, transition: { duration: scaled(duration.exit), ease: easeExit } }}
-              transition={{ duration: scaled(duration.surface), ease }} />
+            <div data-state={presence.phase} aria-hidden={presence.phase === 'closing' || undefined}
+              className="info-scrim absolute inset-0 z-30 bg-overlay" onClick={onClose} />
           )}
-          <motion.aside key="panel" data-testid="member-panel" data-state="open" aria-label="会话信息"
-            initial={{ x: 20, opacity: 0 }} animate={{ x: 0, opacity: 1 }}
-            exit={{ x: 20, opacity: 0, transition: { duration: scaled(duration.exit), ease: easeExit } }}
-            transition={{ duration: scaled(duration.open), ease, opacity: { duration: scaled(duration.surface), ease } }}
-            className={cn('flex h-full w-[var(--info-width)] shrink-0 flex-col border-l border-divider',
+          <aside data-testid="member-panel" data-state={presence.phase} aria-label="会话信息"
+            className={cn('info-panel flex h-full w-[var(--info-width)] shrink-0 flex-col border-l border-divider',
               overlay ? 'surface-glass absolute right-0 top-0 z-40 border-l border-divider shadow-dialog' : 'bg-sidebar')}>
             <header className="flex h-[52px] shrink-0 items-center gap-2 px-3">
               <h2 className="flex-1 text-title font-semibold text-ink">{isGroup ? '群聊信息' : isRoom ? '频道信息' : '用户信息'}</h2>
@@ -99,9 +94,7 @@ export function InfoPanel({ state, open, overlay, onClose, onStartDirect, onView
                 </ul>
               )}
             </section>}
-          </motion.aside>
+          </aside>
         </>
-      )}
-    </AnimatePresence>
   );
 }

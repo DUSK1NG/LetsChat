@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
-import { animate, AnimatePresence, motion, MotionGlobalConfig, type AnimationPlaybackControls } from 'framer-motion';
+import { easeGlide } from '../../lib/easing';
+import { useGlassRefraction } from '../../lib/glassRefraction';
+import { usePresence } from '../../lib/presence';
+import { createSpring, springPresets } from '../../lib/spring';
 import { ChevronDown, Copy, MessageCircle, QrCode } from 'lucide-react';
 
 import { createCommand } from '../../bridge/chatBridge';
 import type { BridgeState, ChatBridgeClient, MessageItem } from '../../bridge/types';
 import { isRenderable, layoutMessages, type MessageLayout } from '../../lib/messageGroups';
 import { cn } from '../../lib/cn';
-import { ease, scaled } from '../../lib/motion';
+import { isJsMotionSkipped, scaled } from '../../lib/motion';
 import { useAppSettings, useResolvedEffects } from '../../state/appSettings';
 import { Button } from '../ui/button';
 import { EmptyState, Skeleton } from '../ui/states';
 import { toast } from '../ui/toast';
 import { MessageBubble, parseQuote } from './MessageBubble';
 
-const bottomThresholdPx = 32;
+const bottomLockThresholdPx = 40;
+const bottomUnlockThresholdPx = 80;
 const estimatedRowPx = 54;
 const highlightMs = 1000;
 const enterMs = 1020;
@@ -37,13 +41,14 @@ function glideToBottom(element: HTMLElement, onInterrupt: () => void, onSettled:
   const from = element.scrollTop;
   const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
   const glideDuration = scaled(0.5);
-  if (maxScrollTop - from < 2 || MotionGlobalConfig.skipAnimations || glideDuration <= 0) {
+  if (maxScrollTop - from < 2 || glideDuration <= 0 || isJsMotionSkipped()) {
     element.scrollTop = element.scrollHeight;
     onSettled();
     return;
   }
   let finished = false;
-  let controls: AnimationPlaybackControls | null = null;
+  let frame = 0;
+  let started: number | null = null;
   const detach = () => {
     element.removeEventListener('wheel', interrupt);
     element.removeEventListener('touchstart', interrupt);
@@ -54,7 +59,8 @@ function glideToBottom(element: HTMLElement, onInterrupt: () => void, onSettled:
     if (finished) return;
     finished = true;
     detach();
-    controls?.stop();
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
     glides.delete(element);
   };
   const interrupt = () => {
@@ -71,25 +77,35 @@ function glideToBottom(element: HTMLElement, onInterrupt: () => void, onSettled:
   element.addEventListener('pointerdown', interrupt, { once: true, passive: true });
   element.addEventListener('keydown', onKeyDown, { passive: true });
   glides.set(element, { stop });
-  controls = animate(0, 1, {
-    duration: glideDuration, ease: [0.16, 1, 0.3, 1],
-    onUpdate: (t) => {
-      if (finished) return;
-      const target = Math.max(0, element.scrollHeight - element.clientHeight);
-      element.scrollTop = t >= 1 ? element.scrollHeight : from + (target - from) * t;
-    },
-    onComplete: () => {
-      if (finished) return;
-      finished = true;
-      detach();
-      glides.delete(element);
-      onSettled();
+  const settle = () => {
+    if (finished) return;
+    finished = true;
+    detach();
+    frame = 0;
+    glides.delete(element);
+    onSettled();
+  };
+  // One rAF loop at the shared CSS curve: the glide reports progress every frame, so it cannot be
+  // handed to a declarative CSS transition, and an animation runtime would keep a controller alive
+  // per scroll.
+  const tick = (time: number) => {
+    frame = 0;
+    if (finished) return;
+    if (started === null) started = time;
+    const progress = Math.min(1, (time - started) / (glideDuration * 1000));
+    if (progress >= 1) {
+      element.scrollTop = element.scrollHeight;
+      settle();
+      return;
     }
-  });
+    const target = Math.max(0, element.scrollHeight - element.clientHeight);
+    element.scrollTop = from + (target - from) * easeGlide(progress);
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
 }
 
 type RowPosition = { element: HTMLElement; top: number; messageTop: number; left: number; width: number };
-const threadSpring = { type: 'spring', stiffness: 158, damping: 22.1, mass: 1 } as const;
 
 type MessageListProps = {
   state: BridgeState;
@@ -98,9 +114,19 @@ type MessageListProps = {
   canRecall?: (message: MessageItem) => boolean;
   /** Unread count the conversation had when it was opened: draws 以下为新消息 and scrolls there (spec §5). */
   entryUnread?: number;
+  /** Reading position restored from the UI snapshot: reopen with this message at the top instead of jumping to the bottom (spec §4). */
+  restoreAnchorId?: string | null;
+  /** Reports the top-most visible message — null while the reader is at the bottom — so the shell can persist a scroll anchor (spec §4). */
+  onScrollAnchorChange?: (messageId: string | null) => void;
   sendAnchor?: RefObject<HTMLFormElement | null>;
   onShowJoinQr?: () => void;
+  /** Heights of the glass header and composer floating over the timeline: messages scroll under them. */
+  chromeInsets?: { top: number; bottom: number };
 };
+
+const NO_INSETS = { top: 0, bottom: 0 };
+/** pb-3 the thread always had below the last message. */
+const THREAD_TAIL_PX = 12;
 
 export function conversationKey(state: BridgeState) {
   const conversation = state.navigation.activeConversation;
@@ -135,9 +161,10 @@ function observeClientRect(instance: Virtualizer<HTMLDivElement, Element>, callb
  * - 以下为新消息 marks where unread starts (on entry) or what arrived while scrolled up
  * - only messages appended after the first snapshot animate in; history never does
  */
-export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0, sendAnchor, onShowJoinQr }: MessageListProps) {
+export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0, restoreAnchorId, onScrollAnchorChange, sendAnchor, onShowJoinQr, chromeInsets = NO_INSETS }: MessageListProps) {
   const settings = useAppSettings();
   const effectsEnabled = useResolvedEffects(settings.motionPreference, state.performance?.effectsEnabled !== false);
+  const bubbleMotionEnabled = effectsEnabled && settings.chatSendEnabled;
   const smooth = settings.scrollMotion === 'smooth' && effectsEnabled;
   const key = conversationKey(state);
   const isGroupChat = state.navigation.activeConversation?.kind !== 'dm';
@@ -154,18 +181,46 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
   const listRef = useRef<HTMLDivElement>(null);
   const exitsRef = useRef<HTMLDivElement>(null);
   const rowLayout = useRef({ key: '', top: 0, scrollTop: 0, rows: new Map<string, RowPosition>() });
-  const rowAnimations = useRef(new Map<string, AnimationPlaybackControls>());
+  const pendingOpenRef = useRef<{ key: string; unread: number } | null>(null);
+  const entryDividerRef = useRef<string | null>(null);
+  const userScrolledOnOpenRef = useRef(false);
+  const pinToBottomRef = useRef(false);
+  const lastPinnedScrollHeightRef = useRef(0);
+  const lastPinnedScrollTopRef = useRef(0);
+  const rowAnimations = useRef(new Map<string, { stop: () => void }>());
   const atBottomRef = useRef(true);
   const followingBottomRef = useRef(false);
   const wasSmoothRef = useRef(smooth);
   const knownIdsRef = useRef<Set<string> | null>(null);
   const keyRef = useRef('');
+  const lastAnchorIdRef = useRef<string | null>(null);
+  const consumedRestoreRef = useRef<string | null>(null);
+  const anchorFrameRef = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
+  // 回到底部 is a floating affordance: it may play an exit, so it stays mounted for one beat.
+  const scrollButton = usePresence(!atBottom, effectsEnabled ? 120 : 0);
+  // A pill floating over the messages: clear rim, frosted middle (radius = half its 40px height).
+  const scrollButtonGlass = useGlassRefraction({ radius: 20, depth: 9, strength: 6, frost: true });
   const [newCount, setNewCount] = useState(0);
   const [dividerId, setDividerId] = useState<string | null>(null);
   const [entering, setEntering] = useState<ReadonlySet<string>>(() => new Set());
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [hasLayout, setHasLayout] = useState(false);
+  const [botWaiting, setBotWaiting] = useState(false);
+
+  const activeConversation = state.navigation.activeConversation;
+  const activeDmSummary = activeConversation?.kind === 'dm'
+    ? state.directMessages.find((item) => item.userCode.toLowerCase() === activeConversation.userCode.toLowerCase())
+    : undefined;
+  const isBotDm = Boolean(
+    activeConversation?.kind === 'dm' && !activeConversation.selfDevice && (
+      activeConversation.isBot === true
+      || activeDmSummary?.isBot === true
+      || (activeConversation.isBot === undefined && activeDmSummary?.isBot === undefined && !state.botPlatform
+        && (/^bot/i.test(activeConversation.userCode) || /\b(ai|bot)\b|机器人/i.test(activeConversation.title)))
+    )
+  );
+  const hasActiveStream = rows.some((row) => row.streamState === 'streaming');
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -175,8 +230,18 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     getItemKey: (index) => rows[index].messageId,
     observeElementRect: observeClientRect,
     measureElement: (element) => element.getBoundingClientRect().height || estimatedRowPx,
-    scrollMargin: listRef.current?.offsetTop ?? 0
+    // The list starts below the header's room, and a row scrolled to "start" lands under it.
+    scrollMargin: chromeInsets.top,
+    scrollPaddingStart: chromeInsets.top,
+    scrollPaddingEnd: chromeInsets.bottom
   });
+  const totalVirtualSize = virtualizer.getTotalSize();
+
+  // The composer grows (a long draft, an upload card): a reader at the bottom stays at the bottom.
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (element && atBottomRef.current) element.scrollTop = element.scrollHeight;
+  }, [chromeInsets.bottom]);
 
   const checkLayout = useCallback(() => {
     const element = scrollRef.current;
@@ -200,7 +265,7 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
         () => {
           followingBottomRef.current = false;
           const distance = element.scrollHeight - element.clientHeight - element.scrollTop;
-          if (distance > bottomThresholdPx) markBottom(false);
+          if (distance > bottomUnlockThresholdPx) markBottom(false);
         },
         () => { followingBottomRef.current = false; }
       );
@@ -214,11 +279,45 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     requestAnimationFrame(() => { if (atBottomRef.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; });
   }, [markBottom, smooth]);
 
-  const scrollToMessage = useCallback((messageId: string, align: 'start' | 'center' = 'center') => {
+  const pinElementToBottom = useCallback((element: HTMLElement) => {
+    element.scrollTop = element.scrollHeight;
+    lastPinnedScrollHeightRef.current = element.scrollHeight;
+    lastPinnedScrollTopRef.current = element.scrollTop;
+  }, []);
+
+  const snapToBottom = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    cancelGlide(element);
+    virtualizer.cancelScroll?.();
+    followingBottomRef.current = false;
+    pinToBottomRef.current = true;
+    pinElementToBottom(element);
+    markBottom(true);
+    requestAnimationFrame(() => {
+      const current = scrollRef.current;
+      if (!current || !pinToBottomRef.current || userScrolledOnOpenRef.current) return;
+      pinElementToBottom(current);
+      requestAnimationFrame(() => {
+        const latest = scrollRef.current;
+        if (!latest || !pinToBottomRef.current || userScrolledOnOpenRef.current) return;
+        pinElementToBottom(latest);
+      });
+    });
+  }, [markBottom, pinElementToBottom, virtualizer]);
+
+  // Keep bottom-pinned when virtualizer measures taller rows (images, file cards, date headers) right after opening.
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !pinToBottomRef.current || userScrolledOnOpenRef.current) return;
+    pinElementToBottom(element);
+  }, [pinElementToBottom, totalVirtualSize]);
+
+  const scrollToMessage = useCallback((messageId: string, align: 'start' | 'center' = 'center', instant = false) => {
     const index = rows.findIndex((message) => message.messageId === messageId);
     if (index < 0) return false;
     followingBottomRef.current = false;
-    const behavior = smooth ? 'smooth' : 'auto';
+    const behavior = !instant && smooth ? 'smooth' : 'auto';
     if (hasLayout) virtualizer.scrollToIndex(index, { align, behavior });
     else scrollRef.current?.querySelector(`[data-testid="message-${messageId.replace(/["\\]/g, '\\$&')}"]`)?.scrollIntoView({ block: align, behavior });
     return true;
@@ -236,17 +335,56 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     else element.scrollTop = top;
   }, [hasLayout, smooth, virtualizer]);
 
+  // Deferred one frame so the virtualiser has measured the new viewport before we read it.
+  const reportAnchor = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element || !onScrollAnchorChange) return;
+    const items = virtualizer.getVirtualItems();
+    if (items.length === 0) return;
+    // The first message visible below the glass header, not the one blurred behind it.
+    const top = items.find((item) => item.end > element.scrollTop + chromeInsets.top + 1) ?? items[items.length - 1];
+    // At the bottom the reading position is "latest": an empty anchor reopens at the bottom.
+    const anchorId = atBottomRef.current ? null : (rows[top.index]?.messageId ?? null);
+    if (anchorId === lastAnchorIdRef.current) return;
+    lastAnchorIdRef.current = anchorId;
+    onScrollAnchorChange(anchorId);
+  }, [onScrollAnchorChange, rows, virtualizer, chromeInsets.top]);
+
+  const scheduleAnchorReport = useCallback(() => {
+    if (anchorFrameRef.current) return;
+    anchorFrameRef.current = requestAnimationFrame(() => {
+      anchorFrameRef.current = 0;
+      reportAnchor();
+    });
+  }, [reportAnchor]);
+
   const onScroll = useCallback(() => {
     const element = scrollRef.current;
     if (!element) return;
     checkLayout();
+    if (pinToBottomRef.current && !userScrolledOnOpenRef.current) {
+      if (
+        lastPinnedScrollHeightRef.current > 0
+        && element.scrollHeight > lastPinnedScrollHeightRef.current
+        && element.scrollTop >= lastPinnedScrollTopRef.current - 2
+      ) {
+        pinElementToBottom(element);
+        if (!atBottomRef.current) markBottom(true);
+        return;
+      }
+      if (lastPinnedScrollHeightRef.current === 0 || element.scrollTop < lastPinnedScrollTopRef.current - 2) {
+        pinToBottomRef.current = false;
+      }
+    }
     const distance = element.scrollHeight - element.clientHeight - element.scrollTop;
     if (followingBottomRef.current && distance > 1) return;
     followingBottomRef.current = false;
-    const bottom = distance <= bottomThresholdPx;
+    // Hysteresis: < 40px locks to bottom, > 80px unlocks from bottom to eliminate boundary jitter.
+    const bottom = atBottomRef.current ? distance <= bottomUnlockThresholdPx : distance <= bottomLockThresholdPx;
     if (bottom !== atBottomRef.current) markBottom(bottom);
     else if (bottom) setNewCount(0);
-  }, [checkLayout, markBottom]);
+    scheduleAnchorReport();
+  }, [checkLayout, markBottom, pinElementToBottom, scheduleAnchorReport]);
 
   const onScrollEnd = useCallback(() => {
     followingBottomRef.current = false;
@@ -256,23 +394,54 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
   // Conversation switches, first snapshot, and appended messages.
   useLayoutEffect(() => {
     const ids = new Set(rows.map((message) => message.messageId));
+    const applyOpenPosition = (unread: number) => {
+      if (unread > 0 && rows.length > 0) {
+        pinToBottomRef.current = false;
+        const firstUnread = rows[Math.max(0, rows.length - unread)];
+        entryDividerRef.current = firstUnread.messageId;
+        setDividerId(firstUnread.messageId);
+        markBottom(false);
+        scrollToMessage(firstUnread.messageId, 'start', true);
+        const frame = requestAnimationFrame(() => scrollToMessage(firstUnread.messageId, 'start', true));
+        return () => cancelAnimationFrame(frame);
+      }
+      entryDividerRef.current = null;
+      setDividerId(null);
+      snapToBottom();
+      return undefined;
+    };
+
     if (keyRef.current !== key || knownIdsRef.current === null) {
       keyRef.current = key;
       knownIdsRef.current = ids;
       cancelGlide(scrollRef.current);
       followingBottomRef.current = false;
+      userScrolledOnOpenRef.current = false;
       setEntering(new Set());
       setNewCount(0);
-      const firstUnread = entryUnread > 0 && entryUnread <= rows.length ? rows[rows.length - entryUnread] : undefined;
-      setDividerId(firstUnread?.messageId ?? null);
-      if (firstUnread) {
-        markBottom(false);
-        const frame = requestAnimationFrame(() => scrollToMessage(firstUnread.messageId, 'start'));
-        return () => cancelAnimationFrame(frame);
+      setBotWaiting(false);
+      if (rows.length === 0) {
+        pendingOpenRef.current = { key, unread: entryUnread };
+        entryDividerRef.current = null;
+        pinToBottomRef.current = entryUnread === 0;
+        setDividerId(null);
+        markBottom(entryUnread === 0);
+        return undefined;
       }
-      scrollToBottom();
-      return undefined;
+      pendingOpenRef.current = null;
+      return applyOpenPosition(entryUnread);
     }
+
+    if (pendingOpenRef.current?.key === key && rows.length > 0) {
+      const pendingUnread = pendingOpenRef.current.unread;
+      const isOwnFirstMessageInEmptyChat = pendingUnread === 0 && rows.length === 1 && rows[0].selfMessage;
+      pendingOpenRef.current = null;
+      if (!isOwnFirstMessageInEmptyChat) {
+        knownIdsRef.current = ids;
+        return applyOpenPosition(pendingUnread);
+      }
+    }
+
     const known = knownIdsRef.current;
     const firstNew = rows.findIndex((message) => !known.has(message.messageId));
     knownIdsRef.current = ids;
@@ -281,10 +450,26 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
       return;
     }
     const appended = rows.slice(firstNew);
-    // Only a pure append at the tail counts as "new"; anything else is a history refresh.
-    if (appended.some((message) => known.has(message.messageId))) return;
-    if (effectsEnabled) setEntering((current) => new Set([...current, ...appended.map((message) => message.messageId)]));
+    // Only a pure append at the tail counts as "new"; anything else is a history refresh/prepend.
+    if (appended.some((message) => known.has(message.messageId))) {
+      if (!userScrolledOnOpenRef.current) {
+        if (entryDividerRef.current && ids.has(entryDividerRef.current)) {
+          const anchorId = entryDividerRef.current;
+          scrollToMessage(anchorId, 'start', true);
+          const frame = requestAnimationFrame(() => scrollToMessage(anchorId, 'start', true));
+          return () => cancelAnimationFrame(frame);
+        }
+        if (atBottomRef.current) snapToBottom();
+      }
+      return undefined;
+    }
+    if (effectsEnabled && (settings.chatSendEnabled || settings.newText === 'fade')) {
+      setEntering((current) => new Set([...current, ...appended.map((message) => message.messageId)]));
+    }
     const own = appended.some((message) => message.selfMessage || message.userCode === state.identity.userCode);
+    const receivedNonSystem = appended.some((message) => !message.selfMessage && !message.systemMessage && message.userCode !== state.identity.userCode);
+    if (receivedNonSystem) setBotWaiting(false);
+    else if (own && isBotDm) setBotWaiting(true);
     if (own || atBottomRef.current) {
       scrollToBottom();
       return;
@@ -293,7 +478,36 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
     if (received.length === 0) return;
     setDividerId((current) => current ?? received[0].messageId);
     setNewCount((count) => count + received.length);
-  }, [key, rows, entryUnread, state.identity.userCode, effectsEnabled, scrollToBottom, scrollToMessage, markBottom]);
+  }, [key, rows, entryUnread, state.identity.userCode, effectsEnabled, settings.chatSendEnabled, settings.newText, isBotDm, scrollToBottom, snapToBottom, scrollToMessage, markBottom]);
+
+  // Restored reading position (spec §4 状态恢复): arrives either with the first snapshot or right after it,
+  // and is consumed once per conversation so later message traffic never yanks the reader back.
+  useLayoutEffect(() => {
+    if (!restoreAnchorId || consumedRestoreRef.current === restoreAnchorId) return undefined;
+    // Unread wins: 以下为新消息 already points at the first message the reader has not seen.
+    if (entryDividerRef.current) return undefined;
+    if (!rows.some((message) => message.messageId === restoreAnchorId)) return undefined;
+    consumedRestoreRef.current = restoreAnchorId;
+    pinToBottomRef.current = false;
+    userScrolledOnOpenRef.current = true;
+    markBottom(false);
+    scrollToMessage(restoreAnchorId, 'start', true);
+    lastAnchorIdRef.current = restoreAnchorId;
+    onScrollAnchorChange?.(restoreAnchorId);
+    const frame = requestAnimationFrame(() => {
+      if (scrollToMessage(restoreAnchorId, 'start', true)) markBottom(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [markBottom, onScrollAnchorChange, restoreAnchorId, rows, scrollToMessage]);
+
+  useEffect(() => {
+    if (!botWaiting || !isBotDm || hasActiveStream) {
+      if (botWaiting && (!isBotDm || hasActiveStream)) setBotWaiting(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setBotWaiting(false), 90_000);
+    return () => window.clearTimeout(timer);
+  }, [botWaiting, isBotDm, hasActiveStream]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -317,7 +531,7 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
       exits.replaceChildren();
       return;
     }
-    if (!effectsEnabled) {
+    if (!bubbleMotionEnabled) {
       exits.replaceChildren();
       for (const animation of rowAnimations.current.values()) animation.stop();
       rowAnimations.current.clear();
@@ -356,23 +570,51 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
       if (Math.abs(displacement) < 1) continue;
       const onScreenOffset = Number.parseFloat(inner.style.getPropertyValue('--cirrus-row-offset')) || 0;
       const initial = displacement + onScreenOffset;
+      const cascade = displacement < 0 && prior.top < distanceFromGap && deleted.length > 0;
+      const delayMs = cascade ? delay * 1000 : 0;
+      if (cascade) delay += .055;
       rowAnimations.current.get(id)?.stop();
       inner.style.setProperty('--cirrus-row-offset', `${initial}px`);
-      const control = animate(initial, 0, {
-        ...threadSpring,
-        delay: displacement < 0 && prior.top < distanceFromGap && deleted.length ? (delay += .055) - .055 : 0,
-        onUpdate: (offset) => inner.style.setProperty('--cirrus-row-offset', `${offset}px`),
-        onComplete: () => { inner.style.removeProperty('--cirrus-row-offset'); rowAnimations.current.delete(id); }
+      let timer = 0;
+      let spring: ReturnType<typeof createSpring> | null = null;
+      if (isJsMotionSkipped()) {
+        inner.style.removeProperty('--cirrus-row-offset');
+        continue;
+      }
+      rowAnimations.current.set(id, {
+        stop: () => {
+          if (timer) window.clearTimeout(timer);
+          timer = 0;
+          spring?.stop();
+        }
       });
-      rowAnimations.current.set(id, control);
+      const startSpring = () => {
+        timer = 0;
+        spring = createSpring({
+          from: initial,
+          to: 0,
+          config: springPresets.thread,
+          onUpdate: (offset) => inner.style.setProperty('--cirrus-row-offset', `${offset}px`),
+          onComplete: () => {
+            inner.style.removeProperty('--cirrus-row-offset');
+            rowAnimations.current.delete(id);
+          }
+        });
+      };
+      if (delayMs > 0) timer = window.setTimeout(startSpring, delayMs);
+      else startSpring();
     }
-  }, [effectsEnabled, key, rows, smooth]);
+  }, [bubbleMotionEnabled, key, rows, smooth]);
 
   useEffect(() => {
     const animations = rowAnimations.current;
     const scroller = scrollRef.current;
     return () => {
       cancelGlide(scroller);
+      if (anchorFrameRef.current) {
+        cancelAnimationFrame(anchorFrameRef.current);
+        anchorFrameRef.current = 0;
+      }
       for (const animation of animations.values()) animation.stop();
       animations.clear();
     };
@@ -440,20 +682,28 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
   };
 
   const loading = rows.length === 0 && (state.connection.phase === 'connecting' || state.connection.phase === 'reconnecting');
-  const activeConversation = state.navigation.activeConversation;
   const showWelcomeGuide = !loading && rows.length === 0
     && state.edition !== 'online'
     && activeConversation?.kind === 'room'
     && Boolean(state.joinCode);
+  const showBotThinking = botWaiting && isBotDm && !hasActiveStream;
   const virtualItems = hasLayout ? virtualizer.getVirtualItems() : [];
+
+  const markManualScroll = useCallback(() => {
+    userScrolledOnOpenRef.current = true;
+    pinToBottomRef.current = false;
+  }, []);
 
   return (
     <div className="cirrus-timeline relative flex min-h-0 flex-1 flex-col">
-      <div className="cirrus-sky" aria-hidden="true" />
-      <motion.div key={key} initial={effectsEnabled ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: effectsEnabled ? scaled(0.18) : 0, ease }}
-        ref={scrollRef} data-testid="message-timeline" role="log" aria-label="消息时间线" aria-live="polite" onScroll={onScroll} onScrollEnd={onScrollEnd}
+      <div
+        ref={scrollRef} data-testid="message-timeline" role="log" aria-label="消息时间线" aria-live="polite"
+        onScroll={onScroll} onScrollEnd={onScrollEnd} onWheel={markManualScroll} onTouchStart={markManualScroll} onPointerDown={markManualScroll}
+        data-under-chrome={chromeInsets.top > 0 || chromeInsets.bottom > 0 || undefined}
         className="cirrus-history scroll-thin relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <div className="chat-column cirrus-thread relative flex min-h-full flex-col justify-end pb-3">
+        <div key={key} data-thread-enter={effectsEnabled ? 'true' : undefined}
+          style={{ paddingTop: chromeInsets.top, paddingBottom: chromeInsets.bottom + THREAD_TAIL_PX }}
+          className="chat-column cirrus-thread relative flex min-h-full flex-col justify-end">
           {loading ? <LoadingRows /> : showWelcomeGuide && state.joinCode && activeConversation ? (
             <EmptyRoomWelcomeCard
               roomName={activeConversation.title}
@@ -485,21 +735,34 @@ export function MessageList({ state, bridge, onQuote, canRecall, entryUnread = 0
               ))}
             </div>
           )}
+          {showBotThinking && (
+            <div data-testid="bot-thinking-indicator" className="message message--peer flex w-full justify-start pt-2">
+              <div className="cirrus-bubble inline-flex items-center text-small text-ink-2">
+                {settings.statusMotion === 'wash' ? (
+                  <span className="fx-wash font-medium">正在思考并生成回复…</span>
+                ) : (
+                  <span className="fx-sweep font-medium">
+                    正在思考并生成回复…
+                    <span className="sweep-band" aria-hidden="true">
+                      <span className="sweep-glyphs" data-text="正在思考并生成回复…" />
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
-      </motion.div>
+      </div>
       <div className="cirrus-exits" ref={exitsRef} aria-hidden="true" />
-      <AnimatePresence>
-        {!atBottom && rows.length > 0 && (
-          <motion.button type="button" onClick={scrollToBottom}
-            aria-label={newCount > 0 ? `查看 ${newCount} 条新消息` : '回到底部'} title="回到底部"
-            initial={effectsEnabled ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} exit={effectsEnabled ? { opacity: 0, y: 8 } : undefined}
-            transition={{ duration: effectsEnabled ? scaled(0.2) : 0, ease }}
-            className="press absolute bottom-4 right-4 z-20 inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-elevated px-3.5 text-small font-medium text-ink shadow-float hover:bg-hover">
-            <ChevronDown size={18} aria-hidden="true" className="shrink-0 text-accent-text" />
-            <span className="num">{newCount > 0 ? `${newCount > 99 ? '99+' : newCount} 条新消息` : '回到底部'}</span>
-          </motion.button>
-        )}
-      </AnimatePresence>
+      {scrollButton.mounted && (
+        <button type="button" onClick={scrollToBottom} data-state={scrollButton.phase}
+          aria-label={newCount > 0 ? `查看 ${newCount} 条新消息` : '回到底部'} title="回到底部"
+          ref={scrollButtonGlass} style={{ bottom: chromeInsets.bottom + 16 }}
+          className="press cirrus-scroll-bottom surface-glass absolute right-4 z-20 inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-small font-medium text-ink">
+          <ChevronDown size={18} aria-hidden="true" className="shrink-0 text-accent-text" />
+          <span className="num">{newCount > 0 ? `${newCount > 99 ? '99+' : newCount} 条新消息` : '回到底部'}</span>
+        </button>
+      )}
     </div>
   );
 }
@@ -516,7 +779,7 @@ function EmptyRoomWelcomeCard({ roomName, joinCode, onCopy, onShowQr }: {
       </div>
       <div className="w-full rounded-md border border-divider bg-bg px-4 py-3">
         <span className="block text-small text-ink-3">4 位入房码</span>
-        <strong className="num tabular-nums mt-1 block text-[36px] font-semibold leading-tight tracking-[0.25em] text-ink">
+        <strong className="num tabular-nums mt-1 block text-[36px] font-semibold leading-tight tracking-[0.2em] text-ink">
           {joinCode}
         </strong>
       </div>

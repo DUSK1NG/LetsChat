@@ -344,7 +344,7 @@ describe('MessageBubble', () => {
     }
   });
 
-  it('keeps the hover toolbar alive for a brief coyote-time window when pointer leaves the bubble', () => {
+  it('needs a deliberate hover to reveal the toolbar, then keeps it alive for coyote time', () => {
     vi.useFakeTimers();
     try {
       render(<MessageBubble message={peerMessage} bridge={createFakeBridge(state)} canRecall />);
@@ -352,25 +352,66 @@ describe('MessageBubble', () => {
       const actions = screen.getByLabelText('actions-m-2');
 
       expect(actions).toHaveAttribute('data-actions-visible', 'false');
-      fireEvent.pointerEnter(bubbleWrapper);
+
+      // A pointer crossing the bubble on its way elsewhere must not flash the bar.
+      fireEvent.pointerEnter(bubbleWrapper, { pointerType: 'mouse' });
+      act(() => { vi.advanceTimersByTime(60); });
+      fireEvent.pointerLeave(bubbleWrapper, { pointerType: 'mouse' });
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(actions).toHaveAttribute('data-actions-visible', 'false');
+
+      // A deliberate hover reveals it once the intent delay elapses.
+      fireEvent.pointerEnter(bubbleWrapper, { pointerType: 'mouse' });
+      act(() => { vi.advanceTimersByTime(109); });
+      expect(actions).toHaveAttribute('data-actions-visible', 'false');
+      act(() => { vi.advanceTimersByTime(1); });
       expect(actions).toHaveAttribute('data-actions-visible', 'true');
 
-      // Pointer leaves bubble briefly while moving toward reactions/quote toolbar
-      fireEvent.pointerLeave(bubbleWrapper);
+      // Pointer leaves briefly while moving toward the toolbar: still open.
+      fireEvent.pointerLeave(bubbleWrapper, { pointerType: 'mouse' });
       act(() => { vi.advanceTimersByTime(100); });
       expect(actions).toHaveAttribute('data-actions-visible', 'true');
 
-      // Re-entering toolbar cancels the hide timer
-      fireEvent.pointerEnter(actions);
+      // Re-entering the surface cancels the hide timer.
+      fireEvent.pointerEnter(bubbleWrapper, { pointerType: 'mouse' });
       act(() => { vi.advanceTimersByTime(200); });
       expect(actions).toHaveAttribute('data-actions-visible', 'true');
 
-      // Leaving again hides after the 150ms grace period
-      fireEvent.pointerLeave(actions);
+      // Leaving again hides after the 150ms grace period.
+      fireEvent.pointerLeave(bubbleWrapper, { pointerType: 'mouse' });
       act(() => { vi.advanceTimersByTime(160); });
       expect(actions).toHaveAttribute('data-actions-visible', 'false');
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reveals the toolbar for a still finger on a touch screen and dismisses it on an outside tap', async () => {
+    render(<MessageBubble message={peerMessage} bridge={createFakeBridge(state)} canRecall />);
+    const bubbleWrapper = screen.getByTestId('message-content-m-2').closest('.group\\/bubble')!;
+    const actions = screen.getByLabelText('actions-m-2');
+    expect(actions).toHaveAttribute('data-actions-visible', 'false');
+
+    fireEvent.pointerDown(bubbleWrapper, { pointerType: 'touch', clientX: 20, clientY: 20 });
+    await waitFor(() => expect(actions).toHaveAttribute('data-actions-visible', 'true'), { timeout: 2000 });
+
+    // The finger lifts without moving: the hold already consumed the gesture.
+    fireEvent.pointerUp(bubbleWrapper, { pointerType: 'touch' });
+    expect(actions).toHaveAttribute('data-actions-visible', 'true');
+
+    fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+    await waitFor(() => expect(actions).toHaveAttribute('data-actions-visible', 'false'));
+  });
+
+  it('does not reveal the toolbar for a finger that swipes instead of holding', async () => {
+    render(<MessageBubble message={peerMessage} bridge={createFakeBridge(state)} />);
+    const bubbleWrapper = screen.getByTestId('message-content-m-2').closest('.group\\/bubble')!;
+    const actions = screen.getByLabelText('actions-m-2');
+
+    fireEvent.pointerDown(bubbleWrapper, { pointerType: 'touch', clientX: 20, clientY: 60 });
+    fireEvent.pointerMove(bubbleWrapper, { pointerType: 'touch', clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(bubbleWrapper, { pointerType: 'touch' });
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    expect(actions).toHaveAttribute('data-actions-visible', 'false');
   });
 });

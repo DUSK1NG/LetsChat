@@ -2,6 +2,101 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import type { ChatBridgeClient } from '../bridge/types';
+import type { DesktopNotificationConversationKind, DesktopNotificationRequest } from '../lib/desktopNotifications';
+
+export type DesktopNotificationClick = {
+  conversationKind: DesktopNotificationConversationKind;
+  conversationId: string;
+};
+
+export type DesktopUiSnapshot = {
+  active_room_id: string | null;
+  draft_text: string;
+  scroll_anchor: string | null;
+  drafts?: Record<string, string>;
+  page?: string | null;
+};
+
+export type DesktopNotificationPrefs = {
+  enabled: boolean;
+  dm: boolean;
+  group: boolean;
+  preview: boolean;
+  muted: string[];
+};
+
+const EMPTY_UI_SNAPSHOT: DesktopUiSnapshot = {
+  active_room_id: null,
+  draft_text: '',
+  scroll_anchor: null,
+  drafts: {},
+  page: null
+};
+
+export async function saveDesktopUiSnapshot(snapshot: DesktopUiSnapshot): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>('save_ui_snapshot', { snapshot });
+  } catch {
+    // Ignore transient invoke failures while window is closing/hiding.
+  }
+}
+
+export async function loadDesktopUiSnapshot(): Promise<DesktopUiSnapshot> {
+  if (!isTauri()) return EMPTY_UI_SNAPSHOT;
+  try {
+    const result = await invoke<DesktopUiSnapshot | null>('load_ui_snapshot');
+    if (!result || typeof result !== 'object') return EMPTY_UI_SNAPSHOT;
+    return {
+      active_room_id: result.active_room_id ?? null,
+      draft_text: typeof result.draft_text === 'string' ? result.draft_text : '',
+      scroll_anchor: result.scroll_anchor ?? null,
+      drafts: result.drafts && typeof result.drafts === 'object' ? result.drafts : {},
+      page: result.page ?? null
+    };
+  } catch {
+    return EMPTY_UI_SNAPSHOT;
+  }
+}
+
+export async function syncDesktopNotificationPrefs(prefs: DesktopNotificationPrefs): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>('sync_notification_prefs', { prefs });
+  } catch {
+    // Ignore transient invoke failures.
+  }
+}
+
+export async function takePendingDesktopNotificationClick(): Promise<DesktopNotificationClick | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<DesktopNotificationClick | null>('take_pending_notification_click');
+  } catch {
+    return null;
+  }
+}
+
+export async function sendDesktopNotification(request: DesktopNotificationRequest): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    await invoke<void>('send_desktop_notification', { request });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopNotificationClick(
+  handler: (click: DesktopNotificationClick) => void
+): Promise<UnlistenFn> | undefined {
+  if (!isTauri()) return undefined;
+  return listen<DesktopNotificationClick>('chat:notification-click', ({ payload }) => {
+    if (payload && payload.conversationKind && payload.conversationId) {
+      handler(payload);
+    }
+  });
+}
 
 /** The host registers dropped paths itself and only hands the page a single-use id. */
 type Drop = { dropId: string; position: { x: number; y: number } };

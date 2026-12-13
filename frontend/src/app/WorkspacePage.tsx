@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AlertTriangle, ArrowLeftRight, CheckCircle2, Globe, Settings, Upload, Wifi } from 'lucide-react';
 
 import { createCommand } from '../bridge/chatBridge';
@@ -27,7 +26,8 @@ import type { CommandFeedbackProps } from '../components/CommandFeedback';
 import { useHotkeys } from '../hooks/useHotkeys';
 import { compactQuery, narrowQuery, useMediaQuery } from '../hooks/useMediaQuery';
 import { cn } from '../lib/cn';
-import { ease } from '../lib/motion';
+import { presenceExitMs } from '../lib/motion';
+import { usePresence } from '../lib/presence';
 
 type WorkspacePageProps = {
   bridge: ChatBridgeClient;
@@ -39,6 +39,10 @@ type WorkspacePageProps = {
   /** Drafts owned by the shell, so leaving this page does not throw the text away. */
   drafts?: Record<string, string>;
   onDraftChange?: (key: string, value: string) => void;
+  /** Reading position restored from the UI snapshot, forwarded to the timeline (spec §4). */
+  restoreAnchorId?: string | null;
+  /** Top-most visible message reported by the timeline, so the shell can persist it (spec §4). */
+  onScrollAnchorChange?: (messageId: string | null) => void;
 };
 
 type OutboxItem = {
@@ -76,7 +80,7 @@ function onResult(bridge: ChatBridgeClient, id: string, handle: (ok: boolean, me
  * Three-column workspace (spec §2): conversation list (260–420px, resizable) · chat ·
  * optional 340px info panel. <900px the panel overlays; <700px list and chat alternate.
  */
-export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitchMode, theme = 'dark', drafts: shellDrafts, onDraftChange }: WorkspacePageProps) {
+export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitchMode, theme = 'dark', drafts: shellDrafts, onDraftChange, restoreAnchorId, onScrollAnchorChange }: WorkspacePageProps) {
   const narrow = useMediaQuery(narrowQuery);
   const compact = useMediaQuery(compactQuery);
   const [sidebarWidth, setSidebarWidth] = useSidebarWidth();
@@ -101,6 +105,7 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
   const flushTimers = useRef(new Map<string, number>());
   const flushDeferredIds = useRef(new Set<string>());
   const [dragging, setDragging] = useState(false);
+  const dropPresence = usePresence(dragging, presenceExitMs(0.15));
   const sendAnchor = useRef<HTMLFormElement>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -150,17 +155,22 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
   const approvals = state.connectionApprovals ?? [];
 
   // Unread a conversation had just before it was opened (the bridge zeroes it on selection).
-  const unreadSnapshot = useRef(new Map<string, number>());
-  const entryKey = useRef(key);
+  const currentUnreadMap = new Map<string, number>();
+  state.rooms.forEach((item) => currentUnreadMap.set(`room:${item.roomName}`, item.unreadCount));
+  state.directMessages.forEach((direct) => currentUnreadMap.set(`dm:${direct.userCode.toLowerCase()}`, direct.unreadCount));
+  state.groups?.forEach((group) => currentUnreadMap.set(`group:${group.id}`, group.unreadCount));
+  const unreadLookupKey = key.startsWith('dm:') ? key.toLowerCase() : key;
+  const unreadSnapshot = useRef<Map<string, number> | null>(null);
+  const entryKey = useRef<string | null>(null);
   const entryUnread = useRef(0);
   if (entryKey.current !== key) {
-    entryUnread.current = unreadSnapshot.current.get(key) ?? 0;
+    entryUnread.current = unreadSnapshot.current?.get(unreadLookupKey) ?? currentUnreadMap.get(unreadLookupKey) ?? 0;
     entryKey.current = key;
   }
   useEffect(() => {
     const snapshot = new Map<string, number>();
-    state.rooms.forEach((room) => snapshot.set(`room:${room.roomName}`, room.unreadCount));
-    state.directMessages.forEach((direct) => snapshot.set(`dm:${direct.userCode}`, direct.unreadCount));
+    state.rooms.forEach((item) => snapshot.set(`room:${item.roomName}`, item.unreadCount));
+    state.directMessages.forEach((direct) => snapshot.set(`dm:${direct.userCode.toLowerCase()}`, direct.unreadCount));
     state.groups?.forEach((group) => snapshot.set(`group:${group.id}`, group.unreadCount));
     unreadSnapshot.current = snapshot;
   }, [state.rooms, state.directMessages, state.groups]);
@@ -174,7 +184,9 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
   }, [key, onDraftChange]);
   useEffect(() => { setQuote(null); setHistoryQuery(''); setSearchOpen(false); setManageOpen(false); }, [key]);
 
-  const selectFromList = () => { if (narrow) setPhoneView('chat'); };
+  // 窄屏 列表↔聊天 是普通导航：聊天区自带 .view-enter 入场，整屏的波只留给换模式。
+  const switchPhoneView = (next: 'list' | 'chat') => { setPhoneView(next); };
+  const selectFromList = () => { if (narrow) switchPhoneView('chat'); };
 
   const startDirect = (member: MemberSummary) => {
     bridge.dispatch(createCommand('conversation.openPrivate', { displayName: member.displayName, userCode: member.userCode }));
@@ -467,6 +479,27 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
 
   const showList = !narrow || phoneView === 'list';
   const showChat = !narrow || phoneView === 'chat';
+  const chatPaneShown = showChat && (!online || Boolean(active));
+
+  // The header (with its banners) and the composer float over the timeline as glass: messages
+  // scroll under them, so the timeline needs their heights as room at both ends.
+  const chromeTopRef = useRef<HTMLDivElement>(null);
+  const chromeBottomRef = useRef<HTMLDivElement>(null);
+  const [chromeInsets, setChromeInsets] = useState({ top: 0, bottom: 0 });
+  useLayoutEffect(() => {
+    const top = chromeTopRef.current;
+    const bottom = chromeBottomRef.current;
+    if (!chatPaneShown || !top || !bottom) return undefined;
+    const measure = () => setChromeInsets((previous) => {
+      const next = { top: top.offsetHeight, bottom: bottom.offsetHeight };
+      return previous.top === next.top && previous.bottom === next.bottom ? previous : next;
+    });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(top);
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, [chatPaneShown]);
 
   return (
     <main className="chat-workspace flex h-full w-full overflow-hidden text-ink">
@@ -493,11 +526,12 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
             onDragOver={onDragOver} onDragLeave={(event) => {
               if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
             }} onDrop={onDrop}>
+            <div ref={chromeTopRef} className="chat-chrome-top pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col [&>*]:pointer-events-auto">
             <ChatHeader state={state} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen((open) => !open)} canManage={canManageRoom}
               onManageRoom={openManage} onConnectionApprovals={() => setApprovalsOpen(true)} onRefresh={refresh}
               bridge={bridge} onShowJoinQr={() => setQrOpen(true)}
               historyQuery={historyQuery} onHistoryQueryChange={updateHistoryQuery} searchOpen={searchOpen} onSearchOpenChange={setSearchOpen}
-              onBack={narrow ? () => setPhoneView('list') : undefined} />
+              onBack={narrow ? () => switchPhoneView('list') : undefined} />
             <ConnectionBanner connection={state.connection} onReconnect={onReconnect} />
             {state.identity.admin && approvals.length > 0 && (
               <ApprovalBanner requests={approvals} onResolve={resolveApproval} onOpenAll={() => setApprovalsOpen(true)} />
@@ -513,21 +547,23 @@ export function WorkspacePage({ bridge, state, onSettings, onReconnect, onSwitch
                 加载更早的群消息
               </Button>
             )}
+            </div>
             <MessageList state={timelineState} bridge={bridge} onQuote={quoteMessage} canRecall={canRecall} entryUnread={entryUnread.current} sendAnchor={sendAnchor}
+              restoreAnchorId={restoreAnchorId} onScrollAnchorChange={onScrollAnchorChange} chromeInsets={chromeInsets}
               onShowJoinQr={state.joinCode ? () => setQrOpen(true) : undefined} />
+            <div ref={chromeBottomRef} className="chat-chrome-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 [&_.chat-column]:pointer-events-auto">
             <Composer state={state} bridge={bridge} quote={quote} onClearQuote={() => setQuote(null)} draft={draft} onDraftChange={setDraft}
               onCommandResult={() => undefined} onQueueOffline={queueOffline} onOptimisticSend={recordOptimisticSend} onOptimisticSettle={settleOptimisticSend}
               focusAtEndToken={focusToken} uploadRequestToken={uploadToken} theme={theme} sendAnchor={sendAnchor} />
-            <AnimatePresence>
-              {dragging && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15, ease }}
-                  className="pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed border-accent bg-bg/90 text-accent-text">
+            </div>
+              {dropPresence.mounted && (
+                <div data-state={dropPresence.phase} aria-hidden={dropPresence.phase === 'closing' || undefined}
+                  className="drop-overlay pointer-events-none absolute inset-4 z-40 flex flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed border-accent bg-bg/90 text-accent-text">
                   <Upload size={32} aria-hidden="true" />
                   <p className="text-title font-semibold">松开以发送附件</p>
                   {!canDropOnline && <p className="text-small text-ink-2">将打开文件选择窗口确认要加密发送的文件</p>}
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
           </div>
           <InfoPanel state={state} open={infoOpen} overlay={compact} onClose={() => setInfoOpen(false)} onStartDirect={startDirect}
             groupContent={activeGroup && <OnlineGroupInfo key={activeGroup.id} group={activeGroup} bridge={bridge} state={state} />}
@@ -590,7 +626,7 @@ function IdentityCard({ state, onSettings, onSwitchMode }: {
                 type="button"
                 aria-label={`当前模式：${modeLabel}，点击切换`}
                 data-testid="mode-pill"
-                className="press inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                className="press inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-small font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 {online ? <Globe size={11} aria-hidden="true" className="shrink-0 text-accent-text" /> : <Wifi size={11} aria-hidden="true" className="shrink-0 text-accent-text" />}
                 <span className="truncate">{modeLabel}</span>
@@ -600,7 +636,7 @@ function IdentityCard({ state, onSettings, onSwitchMode }: {
             items={modeItems}
           />
         ) : (
-          <span data-testid="mode-pill" className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
+          <span data-testid="mode-pill" className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-divider bg-bg px-2.5 py-0.5 text-small font-medium text-ink-2">
             {online ? <Globe size={11} aria-hidden="true" className="shrink-0 text-accent-text" /> : <Wifi size={11} aria-hidden="true" className="shrink-0 text-accent-text" />}
             <span className="truncate">{modeLabel}</span>
           </span>
