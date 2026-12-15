@@ -13,4 +13,4 @@ path = "src/main.rs"
 anyhow.workspace = true
 base64 = "=0.22.1"
 clap = { version = "4", features = ["derive"] }
-minisign-verify = "=0.3.0"
+minisign-verify = "=0.3.2"

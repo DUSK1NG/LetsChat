@@ -19,10 +19,10 @@ desktop = [
 [dependencies]
 anyhow.workspace = true
 base64 = "=0.22.1"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"], optional = true }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"], optional = true }
 lan-chat-protocol = { workspace = true, optional = true }
 lan-chat-transport = { path = "../../desktop-rust", optional = true }
-mls-rs = "=0.58.0"
+mls-rs = "=0.58.1"
 mls-rs-core = "=0.27.0"
 mls-rs-crypto-rustcrypto = "=0.24.0"
 ring = { version = "=0.17.14", optional = true }
