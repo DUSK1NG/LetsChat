@@ -1,7 +1,7 @@
 plugins {
     id 'com.android.application' version '9.5.3'
     // AGP 9 compiles Kotlin itself (built-in Kotlin 2.2.10); the Compose compiler plugin must match it.
-    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.5.0'
     id 'com.google.gms.google-services' version '4.4.4' apply false
 }
 
