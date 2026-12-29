@@ -19,10 +19,10 @@ desktop = [
 [dependencies]
 anyhow.workspace = true
 base64 = "=0.22.1"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"], optional = true }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"], optional = true }
 lan-chat-protocol = { workspace = true, optional = true }
 lan-chat-transport = { path = "../../desktop-rust", optional = true }
-mls-rs = "=0.58.0"
+mls-rs = "=0.58.2"
 mls-rs-core = "=0.27.0"
 mls-rs-crypto-rustcrypto = "=0.24.0"
 ring = { version = "=0.17.14", optional = true }
@@ -30,7 +30,7 @@ rustls-pemfile = { version = "=2.2.0", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "process", "rt", "sync", "time"], optional = true }
-uuid = { version = "=1.29.3", features = ["v4"], optional = true }
+uuid = { version = "=1.30.0", features = ["v4"], optional = true }
 
 [dev-dependencies]
 rcgen = "=0.13.2"
