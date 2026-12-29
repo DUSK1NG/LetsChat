@@ -13,8 +13,8 @@ desktop-updater = ["dep:minisign-verify", "dep:reqwest", "dep:tauri-plugin-updat
 [dependencies]
 anyhow.workspace = true
 base64 = "=0.22.1"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
-minisign-verify = { version = "=0.3.0", optional = true }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"] }
+minisign-verify = { version = "=0.3.2", optional = true }
 ring = "=0.17.14"
 serde.workspace = true
 lan-chat-client-core = { path = "../../../crates/client-core" }
